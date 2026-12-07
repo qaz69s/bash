@@ -198,7 +198,9 @@ proxies:
     port: $PORT
     username: "$USERNAME"
     password: "$PASSWORD"
-    server-name: "$SNI"
+    sni: "$SNI"            # mihomo 用 sni
+    server-name: "$SNI"    # clash-rs 用 server-name
+    alpn: [h3]
 EOF
 }
 
@@ -332,7 +334,7 @@ showconf(){
     yellow "ShadowQUIC 客户端配置（$OUT_DIR/client.yaml）："
     cat "$OUT_DIR/client.yaml"
     echo ""
-    yellow "Clash-rs / mihomo 节点（$OUT_DIR/clash.yaml）："
+    yellow "mihomo / Clash-rs 节点（$OUT_DIR/clash.yaml，已同时带 sni 和 server-name）："
     red "$(cat "$OUT_DIR/clash.yaml")"
     echo ""
     yellow "提示：ShadowQUIC 官方暂无分享链接格式，v2rayN / nekobox 请导入 client.yaml 作为自定义配置"
