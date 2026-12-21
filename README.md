@@ -21,6 +21,7 @@ VPS 安全组记得放行 **UDP** 端口。
 粘贴服务端的分享链接即可，两种模式：
 
 - **局域网代理**：SOCKS5 + HTTP-CONNECT，手机电脑填 `局域网IP:1080`。菜单「添加设备密钥」给每台设备生成密钥（之后没密钥的设备会被拒绝，本机除外）。
+  装完和「显示配置」都会输出 `socks5://` 分享链接和 Mihomo / Clash Meta 的 socks5 节点配置（每个设备密钥一条），保存在 `/root/tsubasa/socks5.txt` 和 `/root/tsubasa/mihomo-socks5.yaml`。
 - **旁路由**：虚拟网卡，电视 / 游戏机把网关和 DNS 指向本机。需要 root 和 iptables。
 
 每台客户端的隧道地址必须不同（10.9.0.2、10.9.0.3 ……）。默认国内 IP 直连（`domestic = cn`）。

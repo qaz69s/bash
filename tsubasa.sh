@@ -390,7 +390,7 @@ s_uninstall(){
     [[ $y != [yY] ]] && return
     systemctl disable --now "$S_SVC" >/dev/null 2>&1
     rm -f "$S_SERVICE_FILE" "$S_BIN" "$S_CONF" "$S_TOML" "$S_RUN" "$S_LOG"* "$CONF_DIR/tsubasa.version"
-    rm -rf "$CLIENT_OUT"
+    rm -f "$CLIENT_OUT/url.txt" "$CLIENT_OUT/yamabiko.toml"; rmdir "$CLIENT_OUT" 2>/dev/null
     systemctl daemon-reload
     green "服务端已卸载"
 }
@@ -545,6 +545,30 @@ c_ask_domestic(){
 
 c_lan_ips(){ ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' | grep -v '^10\.9\.0\.'; }
 
+# 生成局域网代理的 socks5 分享链接和 mihomo 配置（每个设备密钥一条；没有密钥则不带认证）
+c_gen_share(){
+    load_lan_ip(){ LAN_IP=$(c_lan_ips | head -n1); [[ -z $LAN_IP ]] && LAN_IP=$(hostname -I 2>/dev/null | awk '{print $1}'); }
+    load_lan_ip
+    mkdir -p "$CLIENT_OUT"
+    local keys name key links="" yaml="proxies:"
+    keys=$(awk '/^\[socks-keys\]/{f=1;next} /^\[/{f=0} f && /=/' "$C_TOML" 2>/dev/null)
+    if [[ -z $keys ]]; then
+        links="socks5://$LAN_IP:$SOCKS_PORT#$(urlencode "tsubasa-$LAN_IP")"
+        yaml+=$'\n'"  - name: \"tsubasa-$LAN_IP\""$'\n'"    type: socks5"$'\n'"    server: $LAN_IP"$'\n'"    port: $SOCKS_PORT"$'\n'"    udp: true"
+    else
+        while IFS= read -r line; do
+            name=$(echo "${line%%=*}" | tr -d ' "')
+            key=$(echo "${line#*=}" | tr -d ' "')
+            [[ -z $name || -z $key ]] && continue
+            links+="socks5://$(urlencode "$name"):$(urlencode "$key")@$LAN_IP:$SOCKS_PORT#$(urlencode "tsubasa-$name")"$'\n'
+            yaml+=$'\n'"  - name: \"tsubasa-$name\""$'\n'"    type: socks5"$'\n'"    server: $LAN_IP"$'\n'"    port: $SOCKS_PORT"$'\n'"    username: \"$name\""$'\n'"    password: \"$key\""$'\n'"    udp: true"
+        done <<< "$keys"
+        links=${links%$'\n'}
+    fi
+    echo "$links" > "$CLIENT_OUT/socks5.txt"
+    echo "$yaml" > "$CLIENT_OUT/mihomo-socks5.yaml"
+}
+
 c_show(){
     [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
     c_load
@@ -564,6 +588,13 @@ c_show(){
         else
             yellow " 还没有设备密钥：局域网内任何设备都能直接用。建议菜单里给每台设备生成一个"
         fi
+        c_gen_share
+        echo ""
+        yellow "SOCKS5 分享链接（$CLIENT_OUT/socks5.txt）："
+        red "$(cat "$CLIENT_OUT/socks5.txt")"
+        echo ""
+        yellow "Mihomo / Clash Meta 配置（$CLIENT_OUT/mihomo-socks5.yaml）："
+        cat "$CLIENT_OUT/mihomo-socks5.yaml"
     else
         echo -e " 模式：${YELLOW}旁路由${PLAIN}"
         for lip in $(c_lan_ips); do
@@ -610,7 +641,7 @@ c_uninstall(){
     read -rp "确定卸载客户端？[y/N]: " y
     [[ $y != [yY] ]] && return
     systemctl disable --now "$C_SVC" >/dev/null 2>&1
-    rm -f "$C_SERVICE_FILE" "$C_BIN" "$C_CONF" "$C_TOML" "$C_RUN" "$C_LOG"* "$CONF_DIR/yamabiko.version"
+    rm -f "$C_SERVICE_FILE" "$C_BIN" "$C_CONF" "$C_TOML" "$C_RUN" "$C_LOG"* "$CONF_DIR/yamabiko.version" "$CLIENT_OUT/socks5.txt" "$CLIENT_OUT/mihomo-socks5.yaml"; rmdir "$CLIENT_OUT" 2>/dev/null
     systemctl daemon-reload
     green "客户端已卸载"
 }
@@ -641,6 +672,7 @@ c_newkey(){
     TSUBASA_PASSWORD="$PASSWORD" "$C_BIN" -config "$C_TOML" -new-key "$n"
     echo ""
     yellow "代理 App 里填：用户名任意，密码为上面的密钥。撤销：菜单里修改配置或删除 $C_TOML 中 [socks-keys] 下对应一行"
+    c_show
 }
 
 # ================= 通用 =================
