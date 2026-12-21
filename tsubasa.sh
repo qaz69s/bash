@@ -80,7 +80,7 @@ ensure_deps(){
     fi
     systemctl enable --now cron >/dev/null 2>&1 || systemctl enable --now crond >/dev/null 2>&1
     [[ -c /dev/net/tun ]] || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200 2>/dev/null; chmod 600 /dev/net/tun 2>/dev/null; }
-    [[ -c /dev/net/tun ]] || { red "本机没有 /dev/net/tun（OpenVZ/LXC 需在面板开启 TUN）"; exit 1; }
+    [[ -c /dev/net/tun ]] || { red "缺少 /dev/net/tun，请在 VPS 面板开启 TUN"; exit 1; }
 }
 
 arch_name(){
@@ -109,7 +109,7 @@ download_core(){
     tmp=$(mktemp -d)
     green "正在下载 $name $tag ($asset) ..."
     if ! curl -fL --retry 3 -o "$tmp/$asset" "$base/$asset"; then
-        rm -rf "$tmp"; red "下载失败，请检查本机能否访问 GitHub"; return 1
+        rm -rf "$tmp"; red "下载失败"; return 1
     fi
     if curl -fsSL --retry 3 -o "$tmp/SUMS" "$base/SHA256SUMS-$ver"; then
         (cd "$tmp" && grep " \*\?$asset\$" SUMS | sha256sum -c --status) || { rm -rf "$tmp"; red "SHA256 校验失败"; return 1; }
@@ -157,8 +157,12 @@ get_ip(){
 }
 
 # 本机是否有可用的公网 IPv6（有默认路由且有全局地址）
-has_ipv6(){ ip -6 route show default 2>/dev/null | grep -q . && ip -6 addr show scope global 2>/dev/null | grep -q inet6; }
-get_ip6(){ ip6=$(curl -6 -fsS --max-time 5 https://api6.ipify.org 2>/dev/null | tr -d '[:space:]'); [[ $ip6 == *:* ]] || ip6=""; }
+has_ipv6(){ ip -6 addr show scope global 2>/dev/null | grep -v -E 'inet6 f[cd]' | grep -q inet6; }
+get_ip6(){
+    ip6=$(curl -6 -fsS --max-time 5 https://api6.ipify.org 2>/dev/null | tr -d '[:space:]')
+    [[ $ip6 == *:* ]] && return
+    ip6=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6/ && !/temporary|deprecated|tentative/ {print $2}' | cut -d/ -f1 | grep -viE '^(fd|fc)' | head -n1)
+}
 
 udp_in_use(){ ss -ulnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 tcp_in_use(){ ss -tlnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
@@ -233,7 +237,7 @@ start_and_check(){ # SVC LOG
 }
 
 ask_pwd(){
-    read -rp "请设置密码（回车随机）: " PASSWORD
+    read -rp "密码（回车随机）: " PASSWORD
     [[ -z $PASSWORD ]] && PASSWORD=$(openssl rand -base64 33 | tr -dc 'A-Za-z0-9' | head -c 24)
     yellow "密码：$PASSWORD"
 }
@@ -287,51 +291,50 @@ EOF
 
 s_ask_port(){
     while :; do
-        read -rp "请设置 UDP 端口 [1-65535]（回车随机；填 a-b 为端口段，最多 64 个）: " p
+        read -rp "UDP 端口（回车随机，可填端口段 a-b）: " p
         [[ -z $p ]] && p=$(shuf -i 20000-60000 -n 1)
         PORT_END=""
         if [[ $p =~ ^([0-9]+)-([0-9]+)$ ]]; then
             PORT=${BASH_REMATCH[1]}; PORT_END=${BASH_REMATCH[2]}
             if (( PORT < 1 || PORT_END > 65535 || PORT_END <= PORT || PORT_END - PORT > 63 )); then
-                yellow "端口段无效，请重新输入"; continue
+                yellow "端口段无效"; continue
             fi
         elif [[ $p =~ ^[0-9]+$ ]] && (( p >= 1 && p <= 65535 )); then
             PORT=$p
         else
-            yellow "端口无效，请重新输入"; continue
+            yellow "端口无效"; continue
         fi
         local q busy=""
         for ((q = PORT; q <= ${PORT_END:-$PORT}; q++)); do udp_in_use "$q" && busy=$q && break; done
-        [[ -n $busy ]] && { yellow "UDP 端口 $busy 已被占用，请换一个"; continue; }
+        [[ -n $busy ]] && { yellow "端口 $busy 已占用"; continue; }
         break
     done
     yellow "端口：$(s_listen | tr -d :)"
 }
 
 s_ask_obfs(){
-    read -rp "开启混淆 obfs（去掉固定特征）？[Y/n]: " o
+    read -rp "开启混淆？[Y/n]: " o
     [[ $o == [nN] ]] && OBFS=false || OBFS=true
     yellow "混淆：$OBFS"
 }
 
 s_ask_rate(){
-    read -rp "VPS 端口带宽上限（如 100M、1G，回车不限）: " MAX_RATE
-    [[ -n $MAX_RATE && ! $MAX_RATE =~ ^[0-9]+[kKmMgG]?$ ]] && { yellow "格式无效，已设为不限"; MAX_RATE=""; }
+    read -rp "带宽上限（如 100M，回车不限）: " MAX_RATE
+    [[ -n $MAX_RATE && ! $MAX_RATE =~ ^[0-9]+[kKmMgG]?$ ]] && { yellow "格式无效，不限"; MAX_RATE=""; }
     yellow "带宽上限：${MAX_RATE:-不限}"
 }
 
 s_ask_ipv6(){
     local d=n
-    if has_ipv6; then d=y; green "检测到本机有公网 IPv6"; else yellow "未检测到本机公网 IPv6"; fi
-    read -rp "隧道内转发 IPv6（客户端可访问 IPv6 网站）？[$([[ $d == y ]] && echo Y/n || echo y/N)]: " v
+    has_ipv6 && d=y
+    read -rp "开启 IPv6（本机$([[ $d == y ]] && echo 有 || echo 无) IPv6）？[$([[ $d == y ]] && echo Y/n || echo y/N)]: " v
     [[ -z $v ]] && v=$d
     [[ $v == [yY] ]] && IPV6=true || IPV6=false
-    [[ $IPV6 == true ]] && ! has_ipv6 && yellow "本机没有 IPv6 出口，客户端的 IPv6 流量会无法访问"
-    yellow "隧道 IPv6：$IPV6"
+    yellow "IPv6：$IPV6"
 }
 
 s_ask_name(){
-    read -rp "请设置节点名称（回车默认 tsubasa）: " NODE_NAME
+    read -rp "节点名称（回车默认 tsubasa）: " NODE_NAME
     [[ -z $NODE_NAME ]] && NODE_NAME="tsubasa"
 }
 
@@ -349,15 +352,16 @@ s_show(){
     [[ ! -f $S_CONF ]] && red "服务端尚未安装" && return
     s_load
     [[ -z $SHARE_HOST ]] && { get_ip; SHARE_HOST=$ip; s_save; }
+    if [[ -z $SHARE_HOST6 ]] && has_ipv6; then get_ip6; [[ -n $ip6 && $ip6 != "$SHARE_HOST" ]] && { SHARE_HOST6=$ip6; s_save; }; fi
     mkdir -p "$CLIENT_OUT"
     s_link > "$CLIENT_OUT/url.txt"
     [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]] && s_link "$SHARE_HOST6" >> "$CLIENT_OUT/url.txt"
     cat > "$CLIENT_OUT/yamabiko.toml" <<EOF
-# 客户端 yamabiko 配置示例（客户端也可直接用本脚本「安装客户端」粘贴链接）
+# yamabiko 配置
 password = $(toml_str "$PASSWORD")
 exits    = ["vps=$(bracket_host "$SHARE_HOST"):$PORT"]
-tun-addr = "10.9.0.2/24$([[ $IPV6 == true ]] && echo ',fd09::2/64')"      # 每台客户端不同：.2、.3 ...
-# socks-listen = "0.0.0.0:1080"  # 不要网卡、只做代理时，打开这行
+tun-addr = "10.9.0.2/24$([[ $IPV6 == true ]] && echo ',fd09::2/64')"  # 每台客户端不同
+# socks-listen = "0.0.0.0:1080"  # 代理模式
 
 [fec]
 enabled = true
@@ -375,14 +379,14 @@ EOF
     green "========== tsubasa 服务端 =========="
     echo -e " 端口：${YELLOW}UDP $(s_listen | tr -d :)${PLAIN}"
     echo -e " 密码：${YELLOW}$PASSWORD${PLAIN}"
-    echo -e " 混淆：${YELLOW}$OBFS${PLAIN}    纠错：${YELLOW}开${PLAIN}    streams：${YELLOW}开${PLAIN}    多客户端：${YELLOW}开${PLAIN}"
-    echo -e " 带宽上限：${YELLOW}${MAX_RATE:-不限}${PLAIN}"
-    echo -e " 隧道网段：${YELLOW}10.9.0.0/24$([[ $IPV6 == true ]] && echo ' + fd09::/64')${PLAIN}（服务端 .1，每台客户端用不同地址 .2 .3 ...）"
-    echo -e " 隧道 IPv6：${YELLOW}$IPV6${PLAIN}"
-    echo -e " 日志：${YELLOW}$S_LOG${PLAIN}"
+    echo -e " 混淆：${YELLOW}$OBFS${PLAIN}  IPv6：${YELLOW}$IPV6${PLAIN}  限速：${YELLOW}${MAX_RATE:-无}${PLAIN}"
     echo ""
-    yellow "分享链接（$CLIENT_OUT/url.txt，yamabiko / TsuXray 可导入；有两条时第二条为 IPv6 地址）："
-    red "$(cat "$CLIENT_OUT/url.txt")"
+    yellow "分享链接（IPv4）："
+    red "$(sed -n 1p "$CLIENT_OUT/url.txt")"
+    if [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]]; then
+        yellow "分享链接（IPv6）："
+        red "$(sed -n 2p "$CLIENT_OUT/url.txt")"
+    fi
     echo ""
     yellow "yamabiko 配置（$CLIENT_OUT/yamabiko.toml）："
     cat "$CLIENT_OUT/yamabiko.toml"
@@ -390,7 +394,7 @@ EOF
 }
 
 s_install(){
-    [[ -f $S_SERVICE_FILE ]] && red "服务端已安装，请使用菜单管理" && return
+    [[ -f $S_SERVICE_FILE ]] && red "服务端已安装" && return
     ensure_deps
     local v; v=$(latest_version "$S_REPO")
     [[ -z $v ]] && red "获取最新版本失败" && exit 1
@@ -405,7 +409,7 @@ s_install(){
     open_port udp "$(s_listen | tr -d :)"
     install_shortcut
     if start_and_check "$S_SVC" "$S_LOG"; then
-        green "服务端启动成功！以后输入 tsubasa 即可打开本菜单"
+        green "服务端已启动，输入 tsubasa 打开菜单"
         s_show
     fi
 }
@@ -424,7 +428,7 @@ s_change(){
     [[ ! -f $S_CONF ]] && red "服务端尚未安装" && return
     s_load
     echo -e " ${GREEN}1.${PLAIN} 修改端口  ${GREEN}2.${PLAIN} 修改密码  ${GREEN}3.${PLAIN} 开关混淆  ${GREEN}4.${PLAIN} 带宽上限"
-    echo -e " ${GREEN}5.${PLAIN} 节点名称  ${GREEN}6.${PLAIN} 分享链接用的 IP / 域名（当前：$SHARE_HOST）  ${GREEN}7.${PLAIN} 隧道 IPv6（当前：$IPV6）"
+    echo -e " ${GREEN}5.${PLAIN} 节点名称  ${GREEN}6.${PLAIN} 链接地址  ${GREEN}7.${PLAIN} IPv6"
     read -rp "请输入选项 [1-7]: " a
     case $a in
         1) systemctl stop "$S_SVC"; s_ask_port; open_port udp "$(s_listen | tr -d :)" ;;
@@ -432,8 +436,9 @@ s_change(){
         3) s_ask_obfs ;;
         4) s_ask_rate ;;
         5) s_ask_name ;;
-        6) read -rp "请输入 IP 或域名: " SHARE_HOST ;;
-        7) s_ask_ipv6; yellow "改了 IPv6 后，客户端也要在菜单里同步修改（或重新导入链接）" ;;
+        6) read -rp "IPv4 地址或域名（当前 $SHARE_HOST）: " h; [[ -n $h ]] && SHARE_HOST=$h
+           read -rp "IPv6 地址（当前 ${SHARE_HOST6:-无}，填 - 清空）: " h; [[ $h == - ]] && SHARE_HOST6="" || { [[ -n $h ]] && SHARE_HOST6=$h; } ;;
+        7) s_ask_ipv6; yellow "客户端需同步修改" ;;
         *) return ;;
     esac
     s_save; s_write
@@ -515,42 +520,42 @@ c_parse_link(){
     OBFS=false; IPV6=false
     [[ $q =~ (^|&)obfs=tls ]] && OBFS=true
     [[ $q =~ (^|&)ipv6=1 ]] && IPV6=true
-    [[ $q =~ (^|&)transport=([a-z-]+) && ${BASH_REMATCH[2]} != udp ]] && yellow "提示：链接里的 transport=${BASH_REMATCH[2]} 本脚本未使用，按 UDP 连接"
+    [[ $q =~ (^|&)transport=([a-z-]+) && ${BASH_REMATCH[2]} != udp ]] && yellow "忽略 transport=${BASH_REMATCH[2]}，按 UDP 连接"
     return 0
 }
 
 c_ask_server(){
-    echo -e " ${GREEN}1.${PLAIN} 粘贴服务端的 tsubasa:// 分享链接${YELLOW}（默认）${PLAIN}"
-    echo -e " ${GREEN}2.${PLAIN} 手动输入地址、端口、密码"
+    echo -e " ${GREEN}1.${PLAIN} 粘贴分享链接${YELLOW}（默认）${PLAIN}"
+    echo -e " ${GREEN}2.${PLAIN} 手动输入"
     read -rp "请输入选项 [1-2]: " c
     if [[ $c == 2 ]]; then
         local h p
-        read -rp "服务端 IP 或域名: " h; [[ -z $h ]] && red "未输入地址" && exit 1
-        read -rp "服务端 UDP 端口（端口段填第一个）: " p; [[ ! $p =~ ^[0-9]+$ ]] && red "端口无效" && exit 1
+        read -rp "地址: " h; [[ -z $h ]] && red "未输入地址" && exit 1
+        read -rp "端口: " p; [[ ! $p =~ ^[0-9]+$ ]] && red "端口无效" && exit 1
         SERVER="$(bracket_host "$h"):$p"
         read -rp "密码: " PASSWORD; [[ -z $PASSWORD ]] && red "未输入密码" && exit 1
-        read -rp "服务端开了混淆 obfs 吗？[Y/n]: " o; [[ $o == [nN] ]] && OBFS=false || OBFS=true
-        read -rp "服务端开了隧道 IPv6 吗？[y/N]: " o; [[ $o == [yY] ]] && IPV6=true || IPV6=false
+        read -rp "混淆？[Y/n]: " o; [[ $o == [nN] ]] && OBFS=false || OBFS=true
+        read -rp "IPv6？[y/N]: " o; [[ $o == [yY] ]] && IPV6=true || IPV6=false
     else
         local link
         read -rp "粘贴链接: " link
-        c_parse_link "$link" || { red "链接格式不对，应为 tsubasa://密码@地址:端口?obfs=tls#名称"; exit 1; }
+        c_parse_link "$link" || { red "链接格式错误"; exit 1; }
     fi
-    yellow "服务端：$SERVER    混淆：$OBFS    隧道 IPv6：$IPV6"
+    yellow "服务端：$SERVER  混淆：$OBFS  IPv6：$IPV6"
 }
 
 c_ask_mode(){
-    green "请选择客户端模式："
-    echo -e " ${GREEN}1.${PLAIN} 局域网代理：SOCKS5 + HTTP，手机/电脑填代理即可${YELLOW}（默认）${PLAIN}"
-    echo -e " ${GREEN}2.${PLAIN} 旁路由：虚拟网卡，电视/游戏机把网关和 DNS 指向本机"
+    green "模式："
+    echo -e " ${GREEN}1.${PLAIN} 局域网代理（SOCKS5/HTTP）${YELLOW}（默认）${PLAIN}"
+    echo -e " ${GREEN}2.${PLAIN} 旁路由"
     read -rp "请输入选项 [1-2]: " m
     if [[ $m == 2 ]]; then MODE=gateway; SOCKS_PORT=""; else MODE=proxy; fi
     if [[ $MODE == proxy ]]; then
         while :; do
-            read -rp "代理端口（回车默认 1080）: " SOCKS_PORT
+            read -rp "代理端口（默认 1080）: " SOCKS_PORT
             [[ -z $SOCKS_PORT ]] && SOCKS_PORT=1080
             [[ $SOCKS_PORT =~ ^[0-9]+$ ]] && (( SOCKS_PORT >= 1 && SOCKS_PORT <= 65535 )) || { yellow "端口无效"; continue; }
-            tcp_in_use "$SOCKS_PORT" && { yellow "端口 $SOCKS_PORT 已被占用"; continue; }
+            tcp_in_use "$SOCKS_PORT" && { yellow "端口 $SOCKS_PORT 已占用"; continue; }
             break
         done
     fi
@@ -559,7 +564,7 @@ c_ask_mode(){
 
 c_ask_addr(){
     local n
-    read -rp "本客户端的隧道地址 10.9.0.X，X 填 2-254，每台客户端不同（回车默认 2）: " n
+    read -rp "客户端编号 2-254，每台不同（默认 2）: " n
     [[ -z $n ]] && n=2
     [[ $n =~ ^[0-9]+$ ]] && (( n >= 2 && n <= 254 )) || { yellow "无效，用 2"; n=2; }
     TUN_ADDR="10.9.0.$n/24"
@@ -567,14 +572,14 @@ c_ask_addr(){
 }
 
 c_ask_ipv6(){
-    read -rp "IPv6 走隧道？（服务端需开启隧道 IPv6；否则本机 IPv6 在隧道开着时被拦截）[$([[ $IPV6 == true ]] && echo Y/n || echo y/N)]: " v
+    read -rp "IPv6 走隧道？[$([[ $IPV6 == true ]] && echo Y/n || echo y/N)]: " v
     [[ $v == [yY] ]] && IPV6=true
     [[ $v == [nN] ]] && IPV6=false
     yellow "IPv6：$([[ $IPV6 == true ]] && echo 走隧道 || echo 拦截)"
 }
 
 c_ask_domestic(){
-    read -rp "直连的国家代码（cn=国内直连，none=全部走隧道，回车默认 cn）: " DOMESTIC
+    read -rp "直连国家（默认 cn，none 全走隧道）: " DOMESTIC
     [[ -z $DOMESTIC ]] && DOMESTIC=cn
     DOMESTIC=$(echo "$DOMESTIC" | tr '[:upper:]' '[:lower:]')
     [[ $DOMESTIC == none || $DOMESTIC =~ ^[a-z]{2}$ ]] || DOMESTIC=cn
@@ -612,9 +617,7 @@ c_show(){
     c_load
     echo ""
     green "========== yamabiko 客户端 =========="
-    echo -e " 服务端：${YELLOW}$SERVER${PLAIN}    混淆：${YELLOW}$OBFS${PLAIN}"
-    echo -e " 隧道地址：${YELLOW}$TUN_ADDR${PLAIN}    直连：${YELLOW}$DOMESTIC${PLAIN}    IPv6：${YELLOW}$([[ $IPV6 == true ]] && echo 走隧道 || echo 拦截)${PLAIN}"
-    echo -e " 日志：${YELLOW}$C_LOG${PLAIN}"
+    echo -e " 服务端：${YELLOW}$SERVER${PLAIN}  混淆：${YELLOW}$OBFS${PLAIN}  IPv6：${YELLOW}$IPV6${PLAIN}  直连：${YELLOW}$DOMESTIC${PLAIN}"
     local lip
     if [[ $MODE == proxy ]]; then
         echo -e " 模式：${YELLOW}局域网代理${PLAIN}"
@@ -622,21 +625,21 @@ c_show(){
             echo -e "   SOCKS5 / HTTP：${RED}$lip:$SOCKS_PORT${PLAIN}"
         done
         if grep -q '^\[socks-keys\]' "$C_TOML" 2>/dev/null; then
-            yellow " 已有设备密钥，其他设备需用密钥连接（菜单「添加设备密钥」可再生成）"
+            yellow " 已启用设备密钥"
         else
-            yellow " 还没有设备密钥：局域网内任何设备都能直接用。建议菜单里给每台设备生成一个"
+            yellow " 未设密钥，局域网内可直接用"
         fi
         c_gen_share
         echo ""
-        yellow "SOCKS5 分享链接（$CLIENT_OUT/socks5.txt）："
+        yellow "SOCKS5 链接："
         red "$(cat "$CLIENT_OUT/socks5.txt")"
         echo ""
-        yellow "Mihomo / Clash Meta 配置（$CLIENT_OUT/mihomo-socks5.yaml）："
+        yellow "Mihomo 节点："
         cat "$CLIENT_OUT/mihomo-socks5.yaml"
     else
         echo -e " 模式：${YELLOW}旁路由${PLAIN}"
         for lip in $(c_lan_ips); do
-            echo -e "   其他设备把 网关 和 DNS 都设为：${RED}$lip${PLAIN}"
+            echo -e "   网关和 DNS 设为：${RED}$lip${PLAIN}"
         done
     fi
     echo ""
@@ -647,16 +650,16 @@ c_check_tunnel(){
     for i in $(seq 1 10); do
         st=$(curl -fsS --max-time 3 http://127.0.0.1:9301/status 2>/dev/null)
         if [[ -n $st ]]; then
-            grep -q '"secured": *true' <<< "$st" && { green "隧道已连通（握手成功）"; return 0; }
+            grep -q '"secured": *true' <<< "$st" && { green "隧道已连通"; return 0; }
         fi
         sleep 1
     done
-    yellow "10 秒内未确认握手成功，请检查服务端地址、端口、密码、混淆是否一致，以及 VPS 防火墙/安全组是否放行 UDP。最近日志："
+    yellow "隧道未连通，检查地址/密码/混淆及 UDP 放行。日志："
     tail -n 10 "$C_LOG" 2>/dev/null
 }
 
 c_install(){
-    [[ -f $C_SERVICE_FILE ]] && red "客户端已安装，请使用菜单管理" && return
+    [[ -f $C_SERVICE_FILE ]] && red "客户端已安装" && return
     ensure_deps
     local v; v=$(latest_version "$C_REPO")
     [[ -z $v ]] && red "获取最新版本失败" && exit 1
@@ -669,7 +672,7 @@ c_install(){
     [[ $MODE == proxy ]] && { open_port tcp "$SOCKS_PORT"; open_port udp "$SOCKS_PORT"; }
     install_shortcut
     if start_and_check "$C_SVC" "$C_LOG"; then
-        green "客户端启动成功！以后输入 tsubasa 即可打开本菜单"
+        green "客户端已启动，输入 tsubasa 打开菜单"
         c_check_tunnel
         c_show
     fi
@@ -687,7 +690,7 @@ c_uninstall(){
 c_change(){
     [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
     c_load
-    echo -e " ${GREEN}1.${PLAIN} 更换服务端  ${GREEN}2.${PLAIN} 切换模式（代理 / 旁路由）  ${GREEN}3.${PLAIN} 隧道地址  ${GREEN}4.${PLAIN} 直连国家  ${GREEN}5.${PLAIN} IPv6"
+    echo -e " ${GREEN}1.${PLAIN} 更换服务端  ${GREEN}2.${PLAIN} 模式  ${GREEN}3.${PLAIN} 编号  ${GREEN}4.${PLAIN} 直连国家  ${GREEN}5.${PLAIN} IPv6"
     read -rp "请输入选项 [1-5]: " a
     case $a in
         1) c_ask_server ;;
@@ -704,13 +707,13 @@ c_change(){
 c_newkey(){
     [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
     c_load
-    [[ $MODE != proxy ]] && red "旁路由模式不需要设备密钥" && return
+    [[ $MODE != proxy ]] && red "旁路由不需要密钥" && return
     local n
-    read -rp "设备名（字母数字，如 phone）: " n
+    read -rp "设备名（如 phone）: " n
     [[ ! $n =~ ^[A-Za-z0-9_-]{1,64}$ ]] && red "设备名无效" && return
     TSUBASA_PASSWORD="$PASSWORD" "$C_BIN" -config "$C_TOML" -new-key "$n"
     echo ""
-    yellow "代理 App 里填：用户名任意，密码为上面的密钥。撤销：菜单里修改配置或删除 $C_TOML 中 [socks-keys] 下对应一行"
+    yellow "撤销：删除 $C_TOML 中对应行"
     c_show
 }
 
@@ -721,7 +724,7 @@ which_role(){ # 只装了一个就直接用它，两个都装了才问
     [[ -f $C_SERVICE_FILE ]] && hc=1
     if (( hs && !hc )); then ROLE=s; elif (( hc && !hs )); then ROLE=c
     elif (( hs && hc )); then
-        read -rp "操作哪个？1. 服务端  2. 客户端 [1-2]: " r; [[ $r == 2 ]] && ROLE=c || ROLE=s
+        read -rp "1. 服务端  2. 客户端 [1-2]: " r; [[ $r == 2 ]] && ROLE=c || ROLE=s
     else red "尚未安装服务端或客户端"; return 1; fi
 }
 
@@ -744,14 +747,14 @@ show_conf(){ which_role || return; [[ $ROLE == s ]] && s_show || c_show; }
 view_log(){
     which_role || return
     local f; [[ $ROLE == s ]] && f=$S_LOG || f=$C_LOG
-    echo -e " ${GREEN}1.${PLAIN} 查看最近 50 行  ${GREEN}2.${PLAIN} 实时跟踪（Ctrl+C 退出）  ${GREEN}3.${PLAIN} 清空日志"
+    echo -e " ${GREEN}1.${PLAIN} 最近 50 行  ${GREEN}2.${PLAIN} 实时  ${GREEN}3.${PLAIN} 清空"
     read -rp "请输入选项 [1-3]: " g
     case $g in
         1) tail -n 50 "$f" 2>/dev/null ;;
         2) tail -f "$f" ;;
         3) : > "$f"; rm -f "$f".*; green "日志已清空" ;;
     esac
-    echo -e "\n当前日志占用：$(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')"
+    echo -e "\n日志占用：$(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')"
 }
 
 update_core(){
@@ -765,7 +768,7 @@ update_core(){
     [[ $v == "$cur" ]] && green "已是最新版本 $cur" && return
     green "当前 ${cur:-未知}，更新到 $v"
     systemctl stop "$svc"
-    download_core "$repo" "$name" "$v" "$bin" && systemctl start "$svc" && green "更新完成并已重启"
+    download_core "$repo" "$name" "$v" "$bin" && systemctl start "$svc" && green "已更新并重启"
 }
 
 cleanup_common(){
@@ -802,8 +805,8 @@ menu(){
     echo "#############################################################"
     status_line
     echo ""
-    echo -e " ${GREEN}1.${PLAIN} 安装服务端（VPS 出口）"
-    echo -e " ${GREEN}2.${PLAIN} 安装客户端（局域网代理 / 旁路由）"
+    echo -e " ${GREEN}1.${PLAIN} 安装服务端"
+    echo -e " ${GREEN}2.${PLAIN} 安装客户端"
     echo -e " ${GREEN}3.${PLAIN} ${RED}卸载${PLAIN}"
     echo " -------------"
     echo -e " ${GREEN}4.${PLAIN} 启动 / 停止 / 重启"
