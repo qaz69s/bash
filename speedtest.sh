@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Speedtest 菜单管理脚本 (Ookla 官方 CLI)
-# 一键运行: bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/main/speedtest.sh)
+# 一键运行: bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/speedtest/speedtest.sh)
 # 安装快捷命令(菜单 9)后直接: st
 
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
@@ -8,7 +8,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 VERSION="1.2.0"
 BIN="/usr/local/bin/speedtest"
 SHORTCUT="/usr/local/bin/st"
-RAW_URL="https://raw.githubusercontent.com/qaz69s/bash/main/speedtest.sh"
+RAW_URL="https://raw.githubusercontent.com/qaz69s/bash/speedtest/speedtest.sh"
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 DATA_DIR="/var/log/speedtest"
 LOG_CSV="$DATA_DIR/results.csv"
