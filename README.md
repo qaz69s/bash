@@ -5,13 +5,13 @@
 ## 一键安装
 
 ```bash
-wget -N --no-check-certificate https://raw.githubusercontent.com/qaz69s/bash/main/shadowquic.sh && bash shadowquic.sh
+wget -N --no-check-certificate https://raw.githubusercontent.com/qaz69s/bash/shadowquic/shadowquic.sh && bash shadowquic.sh
 ```
 
 或：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/main/shadowquic.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/shadowquic/shadowquic.sh)
 ```
 
 ## 功能
