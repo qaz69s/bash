@@ -156,6 +156,10 @@ get_ip(){
     ip=""
 }
 
+# 本机是否有可用的公网 IPv6（有默认路由且有全局地址）
+has_ipv6(){ ip -6 route show default 2>/dev/null | grep -q . && ip -6 addr show scope global 2>/dev/null | grep -q inet6; }
+get_ip6(){ ip6=$(curl -6 -fsS --max-time 5 https://api6.ipify.org 2>/dev/null | tr -d '[:space:]'); [[ $ip6 == *:* ]] || ip6=""; }
+
 udp_in_use(){ ss -ulnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 tcp_in_use(){ ss -tlnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 
@@ -247,6 +251,8 @@ s_save(){
         printf 'MAX_RATE=%q\n' "$MAX_RATE"
         printf 'NODE_NAME=%q\n' "$NODE_NAME"
         printf 'SHARE_HOST=%q\n' "$SHARE_HOST"
+        printf 'SHARE_HOST6=%q\n' "$SHARE_HOST6"
+        printf 'IPV6=%q\n' "$IPV6"
     } > "$S_CONF"
     chmod 600 "$S_CONF"
 }
@@ -259,7 +265,7 @@ s_write(){
         echo "mode     = \"server\""
         echo "listen   = \"$(s_listen)\""
         echo "tun      = \"tsubasa0\""
-        echo "tun-addr = \"10.9.0.1/24\""
+        if [[ $IPV6 == true ]]; then echo "tun-addr = \"10.9.0.1/24,fd09::1/64\""; else echo "tun-addr = \"10.9.0.1/24\""; fi
         echo "gateway  = true"
         echo "streams  = true"
         echo "fec      = true"
@@ -314,16 +320,29 @@ s_ask_rate(){
     yellow "带宽上限：${MAX_RATE:-不限}"
 }
 
+s_ask_ipv6(){
+    local d=n
+    if has_ipv6; then d=y; green "检测到本机有公网 IPv6"; else yellow "未检测到本机公网 IPv6"; fi
+    read -rp "隧道内转发 IPv6（客户端可访问 IPv6 网站）？[$([[ $d == y ]] && echo Y/n || echo y/N)]: " v
+    [[ -z $v ]] && v=$d
+    [[ $v == [yY] ]] && IPV6=true || IPV6=false
+    [[ $IPV6 == true ]] && ! has_ipv6 && yellow "本机没有 IPv6 出口，客户端的 IPv6 流量会无法访问"
+    yellow "隧道 IPv6：$IPV6"
+}
+
 s_ask_name(){
     read -rp "请设置节点名称（回车默认 tsubasa）: " NODE_NAME
     [[ -z $NODE_NAME ]] && NODE_NAME="tsubasa"
 }
 
+# s_link [HOST]：ipv6=1 是本脚本自用参数（告诉客户端服务端隧道内有 IPv6），yamabiko 会忽略它
 s_link(){
-    local host q=""
-    host=$(bracket_host "$SHARE_HOST")
-    [[ $OBFS == true ]] && q="?obfs=tls"
-    echo "tsubasa://$(urlencode "$PASSWORD")@$host:$PORT$q#$(urlencode "$NODE_NAME")"
+    local host q=() qs=""
+    host=$(bracket_host "${1:-$SHARE_HOST}")
+    [[ $OBFS == true ]] && q+=("obfs=tls")
+    [[ $IPV6 == true ]] && q+=("ipv6=1")
+    (( ${#q[@]} )) && qs="?$(IFS='&'; echo "${q[*]}")"
+    echo "tsubasa://$(urlencode "$PASSWORD")@$host:$PORT$qs#$(urlencode "$NODE_NAME")"
 }
 
 s_show(){
@@ -332,11 +351,12 @@ s_show(){
     [[ -z $SHARE_HOST ]] && { get_ip; SHARE_HOST=$ip; s_save; }
     mkdir -p "$CLIENT_OUT"
     s_link > "$CLIENT_OUT/url.txt"
+    [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]] && s_link "$SHARE_HOST6" >> "$CLIENT_OUT/url.txt"
     cat > "$CLIENT_OUT/yamabiko.toml" <<EOF
 # 客户端 yamabiko 配置示例（客户端也可直接用本脚本「安装客户端」粘贴链接）
 password = $(toml_str "$PASSWORD")
 exits    = ["vps=$(bracket_host "$SHARE_HOST"):$PORT"]
-tun-addr = "10.9.0.2/24"      # 每台客户端不同：10.9.0.2、10.9.0.3 ...
+tun-addr = "10.9.0.2/24$([[ $IPV6 == true ]] && echo ',fd09::2/64')"      # 每台客户端不同：.2、.3 ...
 # socks-listen = "0.0.0.0:1080"  # 不要网卡、只做代理时，打开这行
 
 [fec]
@@ -347,6 +367,9 @@ enabled = $OBFS
 
 [streams]
 tcp = true
+
+[route]
+ipv6 = "$([[ $IPV6 == true ]] && echo tunnel || echo block)"
 EOF
     echo ""
     green "========== tsubasa 服务端 =========="
@@ -354,10 +377,11 @@ EOF
     echo -e " 密码：${YELLOW}$PASSWORD${PLAIN}"
     echo -e " 混淆：${YELLOW}$OBFS${PLAIN}    纠错：${YELLOW}开${PLAIN}    streams：${YELLOW}开${PLAIN}    多客户端：${YELLOW}开${PLAIN}"
     echo -e " 带宽上限：${YELLOW}${MAX_RATE:-不限}${PLAIN}"
-    echo -e " 隧道网段：${YELLOW}10.9.0.0/24${PLAIN}（服务端 .1，每台客户端用不同地址 .2 .3 ...）"
+    echo -e " 隧道网段：${YELLOW}10.9.0.0/24$([[ $IPV6 == true ]] && echo ' + fd09::/64')${PLAIN}（服务端 .1，每台客户端用不同地址 .2 .3 ...）"
+    echo -e " 隧道 IPv6：${YELLOW}$IPV6${PLAIN}"
     echo -e " 日志：${YELLOW}$S_LOG${PLAIN}"
     echo ""
-    yellow "分享链接（$CLIENT_OUT/url.txt，yamabiko / TsuXray 可导入）："
+    yellow "分享链接（$CLIENT_OUT/url.txt，yamabiko / TsuXray 可导入；有两条时第二条为 IPv6 地址）："
     red "$(cat "$CLIENT_OUT/url.txt")"
     echo ""
     yellow "yamabiko 配置（$CLIENT_OUT/yamabiko.toml）："
@@ -372,8 +396,9 @@ s_install(){
     [[ -z $v ]] && red "获取最新版本失败" && exit 1
     green "最新版本：$v"
     download_core "$S_REPO" tsubasa "$v" tsubasa-tun || exit 1
-    s_ask_port; ask_pwd; s_ask_obfs; s_ask_rate; s_ask_name
-    get_ip; SHARE_HOST=$ip
+    s_ask_port; ask_pwd; s_ask_obfs; s_ask_rate; s_ask_ipv6; s_ask_name
+    get_ip; SHARE_HOST=$ip; SHARE_HOST6=""
+    has_ipv6 && { get_ip6; [[ $ip6 != "$SHARE_HOST" ]] && SHARE_HOST6=$ip6; }
     s_save; s_write
     write_unit "$S_SVC" "tsubasa exit server (tsubasa-tun)" "$S_RUN"
     setup_log_limit
@@ -399,8 +424,8 @@ s_change(){
     [[ ! -f $S_CONF ]] && red "服务端尚未安装" && return
     s_load
     echo -e " ${GREEN}1.${PLAIN} 修改端口  ${GREEN}2.${PLAIN} 修改密码  ${GREEN}3.${PLAIN} 开关混淆  ${GREEN}4.${PLAIN} 带宽上限"
-    echo -e " ${GREEN}5.${PLAIN} 节点名称  ${GREEN}6.${PLAIN} 分享链接用的 IP / 域名（当前：$SHARE_HOST）"
-    read -rp "请输入选项 [1-6]: " a
+    echo -e " ${GREEN}5.${PLAIN} 节点名称  ${GREEN}6.${PLAIN} 分享链接用的 IP / 域名（当前：$SHARE_HOST）  ${GREEN}7.${PLAIN} 隧道 IPv6（当前：$IPV6）"
+    read -rp "请输入选项 [1-7]: " a
     case $a in
         1) systemctl stop "$S_SVC"; s_ask_port; open_port udp "$(s_listen | tr -d :)" ;;
         2) ask_pwd ;;
@@ -408,6 +433,7 @@ s_change(){
         4) s_ask_rate ;;
         5) s_ask_name ;;
         6) read -rp "请输入 IP 或域名: " SHARE_HOST ;;
+        7) s_ask_ipv6; yellow "改了 IPv6 后，客户端也要在菜单里同步修改（或重新导入链接）" ;;
         *) return ;;
     esac
     s_save; s_write
@@ -427,6 +453,7 @@ c_save(){
         printf 'TUN_ADDR=%q\n' "$TUN_ADDR"
         printf 'SOCKS_PORT=%q\n' "$SOCKS_PORT"
         printf 'DOMESTIC=%q\n' "$DOMESTIC"
+        printf 'IPV6=%q\n' "$IPV6"
     } > "$C_CONF"
     chmod 600 "$C_CONF"
 }
@@ -438,7 +465,8 @@ c_write(){
     {
         echo "# 由 tsubasa.sh 生成；修改请用菜单。密码在 $C_CONF，经环境变量传入"
         echo "exits    = [\"vps=$SERVER\"]"
-        echo "tun-addr = \"$TUN_ADDR\""
+        local n=${TUN_ADDR#10.9.0.}; n=${n%%/*}
+        if [[ $IPV6 == true ]]; then echo "tun-addr = \"$TUN_ADDR,fd09::$n/64\""; else echo "tun-addr = \"$TUN_ADDR\""; fi
         [[ $MODE == proxy ]] && echo "socks-listen = \"0.0.0.0:$SOCKS_PORT\""
         echo "control  = \"127.0.0.1:9301\""
         echo ""
@@ -454,6 +482,7 @@ c_write(){
         echo ""
         echo "[route]"
         echo "domestic = \"$DOMESTIC\""
+        echo "ipv6     = \"$([[ $IPV6 == true ]] && echo tunnel || echo block)\""
         if [[ $MODE == gateway ]]; then
             echo ""
             echo "[gateway]"
@@ -483,8 +512,9 @@ c_parse_link(){
     PASSWORD=$(urldecode "${rest%@*}")
     SERVER=${rest##*@}; SERVER=${SERVER%/}
     [[ $SERVER =~ :[0-9]+$ ]] || return 1
-    OBFS=false
+    OBFS=false; IPV6=false
     [[ $q =~ (^|&)obfs=tls ]] && OBFS=true
+    [[ $q =~ (^|&)ipv6=1 ]] && IPV6=true
     [[ $q =~ (^|&)transport=([a-z-]+) && ${BASH_REMATCH[2]} != udp ]] && yellow "提示：链接里的 transport=${BASH_REMATCH[2]} 本脚本未使用，按 UDP 连接"
     return 0
 }
@@ -500,12 +530,13 @@ c_ask_server(){
         SERVER="$(bracket_host "$h"):$p"
         read -rp "密码: " PASSWORD; [[ -z $PASSWORD ]] && red "未输入密码" && exit 1
         read -rp "服务端开了混淆 obfs 吗？[Y/n]: " o; [[ $o == [nN] ]] && OBFS=false || OBFS=true
+        read -rp "服务端开了隧道 IPv6 吗？[y/N]: " o; [[ $o == [yY] ]] && IPV6=true || IPV6=false
     else
         local link
         read -rp "粘贴链接: " link
         c_parse_link "$link" || { red "链接格式不对，应为 tsubasa://密码@地址:端口?obfs=tls#名称"; exit 1; }
     fi
-    yellow "服务端：$SERVER    混淆：$OBFS"
+    yellow "服务端：$SERVER    混淆：$OBFS    隧道 IPv6：$IPV6"
 }
 
 c_ask_mode(){
@@ -533,6 +564,13 @@ c_ask_addr(){
     [[ $n =~ ^[0-9]+$ ]] && (( n >= 2 && n <= 254 )) || { yellow "无效，用 2"; n=2; }
     TUN_ADDR="10.9.0.$n/24"
     yellow "隧道地址：$TUN_ADDR"
+}
+
+c_ask_ipv6(){
+    read -rp "IPv6 走隧道？（服务端需开启隧道 IPv6；否则本机 IPv6 在隧道开着时被拦截）[$([[ $IPV6 == true ]] && echo Y/n || echo y/N)]: " v
+    [[ $v == [yY] ]] && IPV6=true
+    [[ $v == [nN] ]] && IPV6=false
+    yellow "IPv6：$([[ $IPV6 == true ]] && echo 走隧道 || echo 拦截)"
 }
 
 c_ask_domestic(){
@@ -575,7 +613,7 @@ c_show(){
     echo ""
     green "========== yamabiko 客户端 =========="
     echo -e " 服务端：${YELLOW}$SERVER${PLAIN}    混淆：${YELLOW}$OBFS${PLAIN}"
-    echo -e " 隧道地址：${YELLOW}$TUN_ADDR${PLAIN}    直连：${YELLOW}$DOMESTIC${PLAIN}"
+    echo -e " 隧道地址：${YELLOW}$TUN_ADDR${PLAIN}    直连：${YELLOW}$DOMESTIC${PLAIN}    IPv6：${YELLOW}$([[ $IPV6 == true ]] && echo 走隧道 || echo 拦截)${PLAIN}"
     echo -e " 日志：${YELLOW}$C_LOG${PLAIN}"
     local lip
     if [[ $MODE == proxy ]]; then
@@ -624,7 +662,7 @@ c_install(){
     [[ -z $v ]] && red "获取最新版本失败" && exit 1
     green "最新版本：$v"
     download_core "$C_REPO" yamabiko "$v" yamabiko || exit 1
-    c_ask_server; c_ask_mode; c_ask_addr; c_ask_domestic
+    c_ask_server; c_ask_mode; c_ask_addr; c_ask_ipv6; c_ask_domestic
     c_save; c_write
     write_unit "$C_SVC" "yamabiko (tsubasa client)" "$C_RUN"
     setup_log_limit
@@ -649,13 +687,14 @@ c_uninstall(){
 c_change(){
     [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
     c_load
-    echo -e " ${GREEN}1.${PLAIN} 更换服务端  ${GREEN}2.${PLAIN} 切换模式（代理 / 旁路由）  ${GREEN}3.${PLAIN} 隧道地址  ${GREEN}4.${PLAIN} 直连国家"
-    read -rp "请输入选项 [1-4]: " a
+    echo -e " ${GREEN}1.${PLAIN} 更换服务端  ${GREEN}2.${PLAIN} 切换模式（代理 / 旁路由）  ${GREEN}3.${PLAIN} 隧道地址  ${GREEN}4.${PLAIN} 直连国家  ${GREEN}5.${PLAIN} IPv6"
+    read -rp "请输入选项 [1-5]: " a
     case $a in
         1) c_ask_server ;;
         2) systemctl stop "$C_SVC"; c_ask_mode; [[ $MODE == proxy ]] && { open_port tcp "$SOCKS_PORT"; open_port udp "$SOCKS_PORT"; } ;;
         3) c_ask_addr ;;
         4) c_ask_domestic ;;
+        5) c_ask_ipv6 ;;
         *) return ;;
     esac
     c_save; c_write
