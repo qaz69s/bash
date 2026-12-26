@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# AnyTLS-RS 一键安装 / 管理脚本
-# 内核: https://github.com/ssrlive/anytls-rs
+# AnyTLS 一键安装 / 管理脚本
+# 内核: https://github.com/qaz69s/anytls-zig（Zig 实现，与 anytls-go 协议互通，静态链接无依赖）
 # 支持: Debian / Ubuntu / CentOS / RHEL / Rocky / Alma / Fedora，x86_64 与 aarch64
 #
 
@@ -16,7 +16,7 @@ green(){ echo -e "\033[32m\033[01m$1\033[0m"; }
 yellow(){ echo -e "\033[33m\033[01m$1\033[0m"; }
 RED="\033[31m"; GREEN="\033[32m"; YELLOW="\033[33m"; PLAIN="\033[0m"
 
-REPO="ssrlive/anytls-rs"
+REPO="qaz69s/anytls-zig"
 BIN_DIR="/usr/local/bin"
 SERVER_BIN="$BIN_DIR/anytls-server"
 CONF_DIR="/etc/anytls"
@@ -50,7 +50,6 @@ esac
 ensure_deps(){
     local miss=()
     type -P curl >/dev/null || miss+=(curl)
-    type -P unzip >/dev/null || miss+=(unzip)
     type -P openssl >/dev/null || miss+=(openssl)
     type -P logrotate >/dev/null || miss+=(logrotate)
     type -P ss >/dev/null || { [[ $FAMILY == debian ]] && miss+=(iproute2) || miss+=(iproute); }
@@ -63,10 +62,20 @@ ensure_deps(){
     systemctl enable --now cron >/dev/null 2>&1 || systemctl enable --now crond >/dev/null 2>&1
 }
 
+# x86_64 CPU 支持 x86-64-v3（AVX2/BMI2 等，含 AES-NI）时用 v3 版本，AES-GCM 走硬件加速
+x86_64_v3(){
+    local f
+    f=" $(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | cut -d: -f2) "
+    for x in avx2 bmi1 bmi2 fma movbe f16c aes pclmulqdq; do
+        [[ $f == *" $x "* ]] || return 1
+    done
+    [[ $f == *" abm "* || $f == *" lzcnt "* ]]
+}
+
 arch_asset(){
     case "$(uname -m)" in
-        x86_64|amd64) echo "anytls-x86_64-unknown-linux-musl.zip" ;;
-        aarch64|arm64) echo "anytls-aarch64-unknown-linux-gnu.zip" ;;
+        x86_64|amd64) x86_64_v3 && echo "x86_64-v3" || echo "x86_64" ;;
+        aarch64|arm64) echo "aarch64" ;;
         *) red "不支持的 CPU 架构：$(uname -m)" && exit 1 ;;
     esac
 }
@@ -82,13 +91,30 @@ latest_version(){
 }
 
 download_core(){
-    local version=$1 tmp
-    tmp=$(mktemp -d)
-    green "正在下载 anytls-rs $version ($(arch_asset)) ..."
-    if ! curl -fL --retry 3 -o "$tmp/a.zip" "https://github.com/$REPO/releases/download/$version/$(arch_asset)"; then
+    local version=$1 tmp arch base
+    arch=$(arch_asset); tmp=$(mktemp -d)
+    base="https://github.com/$REPO/releases/download/$version"
+    green "正在下载 anytls-zig $version ($arch) ..."
+    if ! curl -fL --retry 3 -o "$tmp/anytls-server" "$base/anytls-server-$arch"; then
         rm -rf "$tmp"; red "下载失败，请检查服务器能否访问 GitHub"; return 1
     fi
-    unzip -o -q "$tmp/a.zip" -d "$tmp" || { rm -rf "$tmp"; red "解压失败"; return 1; }
+    curl -fsSL --retry 3 -o "$tmp/anytls-client" "$base/anytls-client-$arch" || rm -f "$tmp/anytls-client"
+    # 校验 sha256（release 里有 sha256sums.txt 时）
+    if curl -fsSL --retry 3 -o "$tmp/sums" "$base/sha256sums.txt"; then
+        local f want got
+        for f in server client; do
+            [[ -f $tmp/anytls-$f ]] || continue
+            want=$(awk -v n="anytls-$f-$arch" '$2==n{print $1}' "$tmp/sums")
+            got=$(sha256sum "$tmp/anytls-$f" | awk '{print $1}')
+            if [[ -n $want && $want != "$got" ]]; then
+                rm -rf "$tmp"; red "anytls-$f 校验失败（sha256 不匹配）"; return 1
+            fi
+        done
+    fi
+    chmod 755 "$tmp/anytls-server"
+    if ! "$tmp/anytls-server" -h >/dev/null 2>&1; then
+        rm -rf "$tmp"; red "二进制无法在本机运行（CPU 不兼容？）"; return 1
+    fi
     install -m 755 "$tmp/anytls-server" "$SERVER_BIN"
     [[ -f $tmp/anytls-client ]] && install -m 755 "$tmp/anytls-client" "$BIN_DIR/anytls-client"
     rm -rf "$tmp"
@@ -154,9 +180,14 @@ LOG_FILE=/var/log/anytls/anytls.log
 mkdir -p /var/log/anytls
 # 兜底：启动时日志超过 50MB 直接清空
 [[ -f $LOG_FILE && $(stat -c %s "$LOG_FILE") -gt 52428800 ]] && : > "$LOG_FILE"
-args=(-l "[::]:$PORT" -p "$PASSWORD" --log "$LOG_LEVEL")
-[[ -n $SNI ]] && args+=(--sni "$SNI")
-args+=(--cert "$CERT_PATH" --key "$KEY_PATH")
+# anytls-zig：日志级别用环境变量 LOG_LEVEL（debug/info/warn/error），时间戳用本机时区
+export LOG_TZ_OFFSET=$(date +%z)
+args=("-l=[::]:$PORT" "-p=$PASSWORD" "-cert=$CERT_PATH" "-key=$KEY_PATH")
+if [[ $LOG_LEVEL == off ]]; then
+    export LOG_LEVEL=error
+    exec /usr/local/bin/anytls-server "${args[@]}" >/dev/null 2>&1
+fi
+export LOG_LEVEL
 exec /usr/local/bin/anytls-server "${args[@]}" >> "$LOG_FILE" 2>&1
 EOF
     chmod 700 "$RUN_FILE"
@@ -165,7 +196,7 @@ EOF
 write_service(){
     cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=AnyTLS-RS Server
+Description=AnyTLS Server (anytls-zig)
 After=network-online.target
 Wants=network-online.target
 
@@ -251,7 +282,7 @@ inst_cert(){
         *)
             read -rp "请输入自签证书伪装域名（回车默认 www.bing.com）: " SNI
             [[ -z $SNI ]] && SNI="www.bing.com"
-            # 用 openssl 生成 ECDSA 自签证书（内核自带的自签证书在 v0.5.5 实测握手失败）
+            # 用 openssl 生成 ECDSA 自签证书，CN/SAN 与 SNI 一致（内核自带的自签证书 CN 固定为 anytls）
             mkdir -p "$CONF_DIR"
             CERT_MODE=self; CERT_PATH="$CONF_DIR/self.crt"; KEY_PATH="$CONF_DIR/self.key"
             openssl ecparam -genkey -name prime256v1 -out "$KEY_PATH" >/dev/null 2>&1
@@ -398,7 +429,13 @@ update_anytls(){
     fi
     green "当前 ${cur:-未知}，更新到 $v"
     systemctl stop anytls
-    download_core "$v" && systemctl start anytls && green "更新完成并已重启"
+    if download_core "$v"; then
+        # 重写启动脚本和服务文件（兼容从旧版 anytls-rs 脚本升级）
+        write_runner; write_service
+        systemctl start anytls && green "更新完成并已重启"
+    else
+        systemctl start anytls
+    fi
 }
 
 switch_anytls(){
@@ -471,8 +508,8 @@ status_line(){
 menu(){
     clear
     echo "#############################################################"
-    echo -e "#              ${RED}AnyTLS-RS 一键安装管理脚本${PLAIN}                   #"
-    echo -e "#  ${GREEN}内核${PLAIN}：github.com/ssrlive/anytls-rs                      #"
+    echo -e "#              ${RED}AnyTLS 一键安装管理脚本${PLAIN}                      #"
+    echo -e "#  ${GREEN}内核${PLAIN}：github.com/qaz69s/anytls-zig                      #"
     echo "#############################################################"
     status_line
     echo ""
