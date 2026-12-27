@@ -9,3 +9,5 @@
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/anytls/anytls.sh)
 ```
+
+分享链接：自签证书（含「已有证书」里标记为自签的）会带上 `insecure=1&allowInsecure=1`，分别给 sing-box 系客户端（NekoBox / Hiddify / Karing）和 v2rayN / Shadowrocket 识别；Mihomo 配置对应 `skip-cert-verify: true`。修改后在菜单选「5. 显示配置和分享链接」即可拿到新链接，无需重装。

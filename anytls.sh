@@ -162,6 +162,7 @@ save_conf(){
         printf 'PASSWORD=%q\n' "$PASSWORD"
         printf 'SNI=%q\n' "$SNI"
         printf 'CERT_MODE=%q\n' "$CERT_MODE"
+        printf 'INSECURE=%q\n' "$INSECURE"
         printf 'CERT_PATH=%q\n' "$CERT_PATH"
         printf 'KEY_PATH=%q\n' "$KEY_PATH"
         printf 'LOG_LEVEL=%q\n' "$LOG_LEVEL"
@@ -268,7 +269,7 @@ inst_cert(){
             /root/.acme.sh/acme.sh --install-cert -d "$domain" --ecc \
                 --fullchain-file "$CONF_DIR/cert.crt" --key-file "$CONF_DIR/private.key" \
                 --reloadcmd "systemctl restart anytls >/dev/null 2>&1 || true" >/dev/null 2>&1
-            CERT_MODE=acme; CERT_PATH="$CONF_DIR/cert.crt"; KEY_PATH="$CONF_DIR/private.key"; SNI="$domain"
+            CERT_MODE=acme; INSECURE=0; CERT_PATH="$CONF_DIR/cert.crt"; KEY_PATH="$CONF_DIR/private.key"; SNI="$domain"
             green "证书申请成功，acme.sh 会自动续期"
             ;;
         3)
@@ -278,13 +279,15 @@ inst_cert(){
             read -rp "请输入证书对应的域名: " SNI
             [[ -z $SNI ]] && red "未输入域名" && exit 1
             CERT_MODE=custom
+            read -rp "该证书是自签证书吗（客户端需跳过证书验证）？[y/N]: " y
+            [[ $y == [yY] ]] && INSECURE=1 || INSECURE=0
             ;;
         *)
             read -rp "请输入自签证书伪装域名（回车默认 www.bing.com）: " SNI
             [[ -z $SNI ]] && SNI="www.bing.com"
             # 用 openssl 生成 ECDSA 自签证书，CN/SAN 与 SNI 一致（内核自带的自签证书 CN 固定为 anytls）
             mkdir -p "$CONF_DIR"
-            CERT_MODE=self; CERT_PATH="$CONF_DIR/self.crt"; KEY_PATH="$CONF_DIR/self.key"
+            CERT_MODE=self; INSECURE=1; CERT_PATH="$CONF_DIR/self.crt"; KEY_PATH="$CONF_DIR/self.key"
             openssl ecparam -genkey -name prime256v1 -out "$KEY_PATH" >/dev/null 2>&1
             openssl req -new -x509 -days 36500 -key "$KEY_PATH" -out "$CERT_PATH" \
                 -subj "/CN=$SNI" -addext "subjectAltName=DNS:$SNI" >/dev/null 2>&1
@@ -328,14 +331,21 @@ inst_loglevel(){
 }
 
 # ---------------- 分享链接 ----------------
+# 是否需要客户端跳过证书验证：自签证书，或已有证书被标记为自签
+need_insecure(){ [[ $CERT_MODE == self || $INSECURE == 1 ]]; }
+
 gen_client(){
     load_conf
     [[ -z $SHARE_HOST ]] && { get_ip; SHARE_HOST=$ip; save_conf; }
     local host insecure_q="" insecure_y="false"
     host=$(bracket_host "$SHARE_HOST")
-    if [[ $CERT_MODE == self ]]; then insecure_q="&insecure=1"; insecure_y="true"; fi
-    # 用域名证书时，链接直接用域名连接
-    [[ $CERT_MODE != self ]] && host="$SNI"
+    if need_insecure; then
+        # insecure=1 给 sing-box 系（NekoBox / Hiddify / Karing 等），allowInsecure=1 给 v2rayN / Shadowrocket 等
+        insecure_q="&insecure=1&allowInsecure=1"; insecure_y="true"
+    else
+        # 证书可信时链接直接用域名连接
+        host="$SNI"
+    fi
     mkdir -p "$CLIENT_DIR"
     echo "anytls://$(urlencode "$PASSWORD")@$host:$PORT/?sni=$(urlencode "$SNI")$insecure_q#$(urlencode "$NODE_NAME")" > "$CLIENT_DIR/url.txt"
     cat > "$CLIENT_DIR/mihomo.yaml" <<EOF
@@ -361,7 +371,7 @@ showconf(){
     echo -e " 端口：${YELLOW}$PORT${PLAIN}"
     echo -e " 密码：${YELLOW}$PASSWORD${PLAIN}"
     echo -e " SNI ：${YELLOW}$SNI${PLAIN}"
-    echo -e " 证书：${YELLOW}$([[ $CERT_MODE == self ]] && echo '自签（客户端需允许不安全证书）' || echo "$CERT_PATH")${PLAIN}"
+    echo -e " 证书：${YELLOW}$(if [[ $CERT_MODE == self ]]; then echo '自签（链接已带跳过证书验证）'; elif need_insecure; then echo "$CERT_PATH（自签，链接已带跳过证书验证）"; else echo "$CERT_PATH"; fi)${PLAIN}"
     echo -e " 日志：${YELLOW}$LOG_LEVEL${PLAIN}（$LOG_FILE，单文件上限 $LOG_MAX_SIZE，保留 $LOG_KEEP 份）"
     echo ""
     yellow "分享链接（$CLIENT_DIR/url.txt）："
