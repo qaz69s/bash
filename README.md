@@ -7,5 +7,5 @@
 | ShadowQUIC 管理 | [shadowquic](https://github.com/qaz69s/bash/tree/shadowquic) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/shadowquic/shadowquic.sh)` |
 | AnyTLS-RS 管理 | [anytls](https://github.com/qaz69s/bash/tree/anytls) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/anytls/anytls.sh)` |
 | Shadowsocks（ss-zig）管理 | [ss-zig](https://github.com/qaz69s/bash/tree/ss-zig) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/ss-zig/ss-zig.sh)` |
-| tsubasa 服务端+客户端 | [tsubasa](https://github.com/qaz69s/bash/tree/tsubasa) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/tsubasa/tsubasa.sh)` |
+| tsubasa 服务端 | [tsubasa](https://github.com/qaz69s/bash/tree/tsubasa) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/tsubasa/tsubasa.sh)` |
 | Speedtest 测速 | [speedtest](https://github.com/qaz69s/bash/tree/speedtest) | `bash <(curl -fsSL https://raw.githubusercontent.com/qaz69s/bash/speedtest/speedtest.sh)` |
