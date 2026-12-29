@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# tsubasa 一键安装 / 管理脚本（服务端 + 客户端）
-# 服务端：tsubasa-tun 出口（-gateway -streams -fec），内核 https://github.com/AFK-in-RL/tsubasa
-# 客户端：yamabiko（局域网代理 或 旁路由），内核 https://github.com/AFK-in-RL/yamabiko
+# tsubasa 服务端一键安装 / 管理脚本
+# tsubasa-tun 出口（-gateway -streams -fec），内核 https://github.com/AFK-in-RL/tsubasa
+# 分享链接可直接作为 dae 节点（tsubasa:// 原生出站），或粘贴到 yamabiko
 # 支持: Debian / Ubuntu / CentOS / RHEL / Rocky / Alma / Fedora，x86_64 与 aarch64
-# 注意: tsubasa / yamabiko 为 PolyForm Noncommercial 许可，仅限非商业用途
+# 注意: tsubasa 为 PolyForm Noncommercial 许可，仅限非商业用途
 #
 
 if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
@@ -23,7 +23,7 @@ CONF_DIR="/etc/tsubasa"
 LOG_DIR="/var/log/tsubasa"
 SHORTCUT="$BIN_DIR/tsubasa"
 SCRIPT_URL="https://raw.githubusercontent.com/qaz69s/bash/tsubasa/tsubasa.sh"
-CLIENT_OUT="/root/tsubasa"
+LINK_DIR="/root/tsubasa"
 
 # 服务端
 S_REPO="AFK-in-RL/tsubasa"
@@ -34,16 +34,6 @@ S_RUN="$CONF_DIR/run-server.sh"
 S_SVC="tsubasa-server"
 S_SERVICE_FILE="/etc/systemd/system/$S_SVC.service"
 S_LOG="$LOG_DIR/server.log"
-
-# 客户端
-C_REPO="AFK-in-RL/yamabiko"
-C_BIN="$BIN_DIR/yamabiko"
-C_CONF="$CONF_DIR/client.conf"
-C_TOML="$CONF_DIR/yamabiko.toml"
-C_RUN="$CONF_DIR/run-client.sh"
-C_SVC="yamabiko"
-C_SERVICE_FILE="/etc/systemd/system/$C_SVC.service"
-C_LOG="$LOG_DIR/client.log"
 
 LOGROTATE_FILE="/etc/logrotate.d/tsubasa"
 CRON_FILE="/etc/cron.d/tsubasa-logrotate"
@@ -100,7 +90,7 @@ latest_version(){
     [[ $v == v* ]] && echo "$v"
 }
 
-# download_core REPO NAME(tsubasa|yamabiko) TAG BIN...
+# download_core REPO NAME TAG BIN...
 download_core(){
     local repo=$1 name=$2 tag=$3; shift 3
     local ver=${tag#v} tmp asset base
@@ -139,9 +129,7 @@ urlencode(){
     done
     echo "$out"
 }
-urldecode(){ local s="${1//+/ }"; printf '%b' "${s//%/\\x}"; }
 bracket_host(){ [[ $1 == *:* ]] && echo "[$1]" || echo "$1"; }
-toml_str(){ local s=${1//\\/\\\\}; s=${s//\"/\\\"}; echo "\"$s\""; }
 
 get_ip(){
     local svc
@@ -165,7 +153,6 @@ get_ip6(){
 }
 
 udp_in_use(){ ss -ulnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
-tcp_in_use(){ ss -tlnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 
 setup_log_limit(){
     mkdir -p "$LOG_DIR"
@@ -243,6 +230,7 @@ ask_pwd(){
 }
 
 # ================= 服务端 =================
+# shellcheck source=/dev/null
 s_load(){ [[ -f $S_CONF ]] && source "$S_CONF"; }
 s_save(){
     mkdir -p "$CONF_DIR"
@@ -338,7 +326,7 @@ s_ask_name(){
     [[ -z $NODE_NAME ]] && NODE_NAME="tsubasa"
 }
 
-# s_link [HOST]：ipv6=1 是本脚本自用参数（告诉客户端服务端隧道内有 IPv6），yamabiko 会忽略它
+# s_link [HOST]：ipv6=1 表示服务端隧道内有 IPv6；dae 与 yamabiko 都会忽略它，FEC 两边默认开启
 s_link(){
     local host q=() qs=""
     host=$(bracket_host "${1:-$SHARE_HOST}")
@@ -353,28 +341,9 @@ s_show(){
     s_load
     [[ -z $SHARE_HOST ]] && { get_ip; SHARE_HOST=$ip; s_save; }
     if [[ -z $SHARE_HOST6 ]] && has_ipv6; then get_ip6; [[ -n $ip6 && $ip6 != "$SHARE_HOST" ]] && { SHARE_HOST6=$ip6; s_save; }; fi
-    mkdir -p "$CLIENT_OUT"
-    s_link > "$CLIENT_OUT/url.txt"
-    [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]] && s_link "$SHARE_HOST6" >> "$CLIENT_OUT/url.txt"
-    cat > "$CLIENT_OUT/yamabiko.toml" <<EOF
-# yamabiko 配置
-password = $(toml_str "$PASSWORD")
-exits    = ["vps=$(bracket_host "$SHARE_HOST"):$PORT"]
-tun-addr = "10.9.0.2/24$([[ $IPV6 == true ]] && echo ',fd09::2/64')"  # 每台客户端不同
-# socks-listen = "0.0.0.0:1080"  # 代理模式
-
-[fec]
-enabled = true
-
-[obfs]
-enabled = $OBFS
-
-[streams]
-tcp = true
-
-[route]
-ipv6 = "$([[ $IPV6 == true ]] && echo tunnel || echo block)"
-EOF
+    mkdir -p "$LINK_DIR"
+    s_link > "$LINK_DIR/url.txt"
+    [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]] && s_link "$SHARE_HOST6" >> "$LINK_DIR/url.txt"
     echo ""
     green "========== tsubasa 服务端 =========="
     echo -e " 端口：${YELLOW}UDP $(s_listen | tr -d :)${PLAIN}"
@@ -382,14 +351,14 @@ EOF
     echo -e " 混淆：${YELLOW}$OBFS${PLAIN}  IPv6：${YELLOW}$IPV6${PLAIN}  限速：${YELLOW}${MAX_RATE:-无}${PLAIN}"
     echo ""
     yellow "分享链接（IPv4）："
-    red "$(sed -n 1p "$CLIENT_OUT/url.txt")"
+    red "$(sed -n 1p "$LINK_DIR/url.txt")"
     if [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "$SHARE_HOST" ]]; then
         yellow "分享链接（IPv6）："
-        red "$(sed -n 2p "$CLIENT_OUT/url.txt")"
+        red "$(sed -n 2p "$LINK_DIR/url.txt")"
     fi
     echo ""
-    yellow "yamabiko 配置（$CLIENT_OUT/yamabiko.toml）："
-    cat "$CLIENT_OUT/yamabiko.toml"
+    yellow "链接已保存到 $LINK_DIR/url.txt，可直接作为 dae 节点或粘贴到 yamabiko"
+    yellow "记得在云服务商安全组放行 UDP $(s_listen | tr -d :)"
     echo ""
 }
 
@@ -416,10 +385,10 @@ s_install(){
 
 s_uninstall(){
     read -rp "确定卸载服务端？[y/N]: " y
-    [[ $y != [yY] ]] && return
+    [[ $y != [yY] ]] && return 1
     systemctl disable --now "$S_SVC" >/dev/null 2>&1
     rm -f "$S_SERVICE_FILE" "$S_BIN" "$S_CONF" "$S_TOML" "$S_RUN" "$S_LOG"* "$CONF_DIR/tsubasa.version"
-    rm -f "$CLIENT_OUT/url.txt" "$CLIENT_OUT/yamabiko.toml"; rmdir "$CLIENT_OUT" 2>/dev/null
+    rm -f "$LINK_DIR/url.txt" "$LINK_DIR/yamabiko.toml"; rmdir "$LINK_DIR" 2>/dev/null
     systemctl daemon-reload
     green "服务端已卸载"
 }
@@ -437,408 +406,103 @@ s_change(){
         4) s_ask_rate ;;
         5) s_ask_name ;;
         6) read -rp "IPv4 地址或域名（当前 $SHARE_HOST）: " h; [[ -n $h ]] && SHARE_HOST=$h
-           read -rp "IPv6 地址（当前 ${SHARE_HOST6:-无}，填 - 清空）: " h; [[ $h == - ]] && SHARE_HOST6="" || { [[ -n $h ]] && SHARE_HOST6=$h; } ;;
-        7) s_ask_ipv6; yellow "客户端需同步修改" ;;
+           read -rp "IPv6 地址（当前 ${SHARE_HOST6:-无}，填 - 清空）: " h; if [[ $h == - ]]; then SHARE_HOST6=""; elif [[ -n $h ]]; then SHARE_HOST6=$h; fi ;;
+        7) s_ask_ipv6 ;;
         *) return ;;
     esac
     s_save; s_write
     start_and_check "$S_SVC" "$S_LOG" && green "配置已更新并重启" && s_show
 }
 
-# ================= 客户端 =================
-c_load(){ [[ -f $C_CONF ]] && source "$C_CONF"; }
-c_save(){
-    mkdir -p "$CONF_DIR"
-    {
-        echo "# yamabiko 客户端配置（由脚本生成，可用菜单修改）"
-        printf 'SERVER=%q\n' "$SERVER"
-        printf 'PASSWORD=%q\n' "$PASSWORD"
-        printf 'OBFS=%q\n' "$OBFS"
-        printf 'MODE=%q\n' "$MODE"
-        printf 'TUN_ADDR=%q\n' "$TUN_ADDR"
-        printf 'SOCKS_PORT=%q\n' "$SOCKS_PORT"
-        printf 'DOMESTIC=%q\n' "$DOMESTIC"
-        printf 'IPV6=%q\n' "$IPV6"
-    } > "$C_CONF"
-    chmod 600 "$C_CONF"
-}
-
-c_write(){
-    local keys=""
-    # 保留 yamabiko -new-key 写入的设备密钥
-    [[ -f $C_TOML ]] && keys=$(awk '/^\[socks-keys\]/{f=1} /^\[/&&!/^\[socks-keys\]/{f=0} f' "$C_TOML")
-    {
-        echo "# 由 tsubasa.sh 生成；修改请用菜单。密码在 $C_CONF，经环境变量传入"
-        echo "exits    = [\"vps=$SERVER\"]"
-        local n=${TUN_ADDR#10.9.0.}; n=${n%%/*}
-        if [[ $IPV6 == true ]]; then echo "tun-addr = \"$TUN_ADDR,fd09::$n/64\""; else echo "tun-addr = \"$TUN_ADDR\""; fi
-        [[ $MODE == proxy ]] && echo "socks-listen = \"0.0.0.0:$SOCKS_PORT\""
-        echo "control  = \"127.0.0.1:9301\""
-        echo ""
-        echo "[fec]"
-        echo "enabled = true"
-        echo ""
-        echo "[obfs]"
-        echo "enabled = $OBFS"
-        echo "prefix  = \"tls\""
-        echo ""
-        echo "[streams]"
-        echo "tcp = true"
-        echo ""
-        echo "[route]"
-        echo "domestic = \"$DOMESTIC\""
-        echo "ipv6     = \"$([[ $IPV6 == true ]] && echo tunnel || echo block)\""
-        if [[ $MODE == gateway ]]; then
-            echo ""
-            echo "[gateway]"
-            echo "enabled = true"
-        fi
-        if [[ -n $keys ]]; then echo ""; echo "$keys"; fi
-    } > "$C_TOML"
-    chmod 600 "$C_TOML"
-    cat > "$C_RUN" <<EOF
-#!/usr/bin/env bash
-source $C_CONF
-export TSUBASA_PASSWORD="\$PASSWORD"
-mkdir -p $LOG_DIR
-[[ -f $C_LOG && \$(stat -c %s $C_LOG) -gt 52428800 ]] && : > $C_LOG
-exec $C_BIN -config $C_TOML >> $C_LOG 2>&1
-EOF
-    chmod 700 "$C_RUN"
-}
-
-# 解析 tsubasa://PASSWORD@host:port?obfs=tls#name
-c_parse_link(){
-    local l=$1 rest q
-    [[ $l != tsubasa://* ]] && return 1
-    rest=${l#tsubasa://}; rest=${rest%%#*}
-    q=""; [[ $rest == *\?* ]] && q=${rest#*\?}; rest=${rest%%\?*}
-    [[ $rest != *@* ]] && return 1
-    PASSWORD=$(urldecode "${rest%@*}")
-    SERVER=${rest##*@}; SERVER=${SERVER%/}
-    [[ $SERVER =~ :[0-9]+$ ]] || return 1
-    OBFS=false; IPV6=false
-    [[ $q =~ (^|&)obfs=tls ]] && OBFS=true
-    [[ $q =~ (^|&)ipv6=1 ]] && IPV6=true
-    [[ $q =~ (^|&)transport=([a-z-]+) && ${BASH_REMATCH[2]} != udp ]] && yellow "忽略 transport=${BASH_REMATCH[2]}，按 UDP 连接"
-    return 0
-}
-
-c_ask_server(){
-    echo -e " ${GREEN}1.${PLAIN} 粘贴分享链接${YELLOW}（默认）${PLAIN}"
-    echo -e " ${GREEN}2.${PLAIN} 手动输入"
-    read -rp "请输入选项 [1-2]: " c
-    if [[ $c == 2 ]]; then
-        local h p
-        read -rp "地址: " h; [[ -z $h ]] && red "未输入地址" && exit 1
-        read -rp "端口: " p; [[ ! $p =~ ^[0-9]+$ ]] && red "端口无效" && exit 1
-        SERVER="$(bracket_host "$h"):$p"
-        read -rp "密码: " PASSWORD; [[ -z $PASSWORD ]] && red "未输入密码" && exit 1
-        read -rp "混淆？[Y/n]: " o; [[ $o == [nN] ]] && OBFS=false || OBFS=true
-        read -rp "IPv6？[y/N]: " o; [[ $o == [yY] ]] && IPV6=true || IPV6=false
-    else
-        local link
-        read -rp "粘贴链接: " link
-        c_parse_link "$link" || { red "链接格式错误"; exit 1; }
-    fi
-    yellow "服务端：$SERVER  混淆：$OBFS  IPv6：$IPV6"
-}
-
-c_ask_mode(){
-    green "模式："
-    echo -e " ${GREEN}1.${PLAIN} 局域网代理（SOCKS5/HTTP）${YELLOW}（默认）${PLAIN}"
-    echo -e " ${GREEN}2.${PLAIN} 旁路由"
-    read -rp "请输入选项 [1-2]: " m
-    if [[ $m == 2 ]]; then MODE=gateway; SOCKS_PORT=""; else MODE=proxy; fi
-    if [[ $MODE == proxy ]]; then
-        while :; do
-            read -rp "代理端口（默认 1080）: " SOCKS_PORT
-            [[ -z $SOCKS_PORT ]] && SOCKS_PORT=1080
-            [[ $SOCKS_PORT =~ ^[0-9]+$ ]] && (( SOCKS_PORT >= 1 && SOCKS_PORT <= 65535 )) || { yellow "端口无效"; continue; }
-            tcp_in_use "$SOCKS_PORT" && { yellow "端口 $SOCKS_PORT 已占用"; continue; }
-            break
-        done
-    fi
-    yellow "模式：$([[ $MODE == proxy ]] && echo "局域网代理（端口 $SOCKS_PORT）" || echo 旁路由)"
-}
-
-c_ask_addr(){
-    local n
-    read -rp "客户端编号 2-254，每台不同（默认 2）: " n
-    [[ -z $n ]] && n=2
-    [[ $n =~ ^[0-9]+$ ]] && (( n >= 2 && n <= 254 )) || { yellow "无效，用 2"; n=2; }
-    TUN_ADDR="10.9.0.$n/24"
-    yellow "隧道地址：$TUN_ADDR"
-}
-
-c_ask_ipv6(){
-    read -rp "IPv6 走隧道？[$([[ $IPV6 == true ]] && echo Y/n || echo y/N)]: " v
-    [[ $v == [yY] ]] && IPV6=true
-    [[ $v == [nN] ]] && IPV6=false
-    yellow "IPv6：$([[ $IPV6 == true ]] && echo 走隧道 || echo 拦截)"
-}
-
-c_ask_domestic(){
-    read -rp "直连国家（默认 cn，none 全走隧道）: " DOMESTIC
-    [[ -z $DOMESTIC ]] && DOMESTIC=cn
-    DOMESTIC=$(echo "$DOMESTIC" | tr '[:upper:]' '[:lower:]')
-    [[ $DOMESTIC == none || $DOMESTIC =~ ^[a-z]{2}$ ]] || DOMESTIC=cn
-    yellow "直连：$DOMESTIC"
-}
-
-c_lan_ips(){ ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' | grep -v '^10\.9\.0\.'; }
-
-# 生成局域网代理的 socks5 分享链接和 mihomo 配置（每个设备密钥一条；没有密钥则不带认证）
-c_gen_share(){
-    load_lan_ip(){ LAN_IP=$(c_lan_ips | head -n1); [[ -z $LAN_IP ]] && LAN_IP=$(hostname -I 2>/dev/null | awk '{print $1}'); }
-    load_lan_ip
-    mkdir -p "$CLIENT_OUT"
-    local keys name key links="" yaml="proxies:"
-    keys=$(awk '/^\[socks-keys\]/{f=1;next} /^\[/{f=0} f && /=/' "$C_TOML" 2>/dev/null)
-    if [[ -z $keys ]]; then
-        links="socks5://$LAN_IP:$SOCKS_PORT#$(urlencode "tsubasa-$LAN_IP")"
-        yaml+=$'\n'"  - name: \"tsubasa-$LAN_IP\""$'\n'"    type: socks5"$'\n'"    server: $LAN_IP"$'\n'"    port: $SOCKS_PORT"$'\n'"    udp: true"
-    else
-        while IFS= read -r line; do
-            name=$(echo "${line%%=*}" | tr -d ' "')
-            key=$(echo "${line#*=}" | tr -d ' "')
-            [[ -z $name || -z $key ]] && continue
-            links+="socks5://$(urlencode "$name"):$(urlencode "$key")@$LAN_IP:$SOCKS_PORT#$(urlencode "tsubasa-$name")"$'\n'
-            yaml+=$'\n'"  - name: \"tsubasa-$name\""$'\n'"    type: socks5"$'\n'"    server: $LAN_IP"$'\n'"    port: $SOCKS_PORT"$'\n'"    username: \"$name\""$'\n'"    password: \"$key\""$'\n'"    udp: true"
-        done <<< "$keys"
-        links=${links%$'\n'}
-    fi
-    echo "$links" > "$CLIENT_OUT/socks5.txt"
-    echo "$yaml" > "$CLIENT_OUT/mihomo-socks5.yaml"
-}
-
-c_show(){
-    [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
-    c_load
-    echo ""
-    green "========== yamabiko 客户端 =========="
-    echo -e " 服务端：${YELLOW}$SERVER${PLAIN}  混淆：${YELLOW}$OBFS${PLAIN}  IPv6：${YELLOW}$IPV6${PLAIN}  直连：${YELLOW}$DOMESTIC${PLAIN}"
-    local lip
-    if [[ $MODE == proxy ]]; then
-        echo -e " 模式：${YELLOW}局域网代理${PLAIN}"
-        for lip in $(c_lan_ips); do
-            echo -e "   SOCKS5 / HTTP：${RED}$lip:$SOCKS_PORT${PLAIN}"
-        done
-        if grep -q '^\[socks-keys\]' "$C_TOML" 2>/dev/null; then
-            yellow " 已启用设备密钥"
-        else
-            yellow " 未设密钥，局域网内可直接用"
-        fi
-        c_gen_share
-        echo ""
-        yellow "SOCKS5 链接："
-        red "$(cat "$CLIENT_OUT/socks5.txt")"
-        echo ""
-        yellow "Mihomo 节点："
-        cat "$CLIENT_OUT/mihomo-socks5.yaml"
-    else
-        echo -e " 模式：${YELLOW}旁路由${PLAIN}"
-        for lip in $(c_lan_ips); do
-            echo -e "   网关和 DNS 设为：${RED}$lip${PLAIN}"
-        done
-    fi
-    echo ""
-}
-
-c_check_tunnel(){
-    local i st
-    for i in $(seq 1 10); do
-        st=$(curl -fsS --max-time 3 http://127.0.0.1:9301/status 2>/dev/null)
-        if [[ -n $st ]]; then
-            grep -q '"secured": *true' <<< "$st" && { green "隧道已连通"; return 0; }
-        fi
-        sleep 1
-    done
-    yellow "隧道未连通，检查地址/密码/混淆及 UDP 放行。日志："
-    tail -n 10 "$C_LOG" 2>/dev/null
-}
-
-c_install(){
-    [[ -f $C_SERVICE_FILE ]] && red "客户端已安装" && return
-    ensure_deps
-    local v; v=$(latest_version "$C_REPO")
-    [[ -z $v ]] && red "获取最新版本失败" && exit 1
-    green "最新版本：$v"
-    download_core "$C_REPO" yamabiko "$v" yamabiko || exit 1
-    c_ask_server; c_ask_mode; c_ask_addr; c_ask_ipv6; c_ask_domestic
-    c_save; c_write
-    write_unit "$C_SVC" "yamabiko (tsubasa client)" "$C_RUN"
-    setup_log_limit
-    [[ $MODE == proxy ]] && { open_port tcp "$SOCKS_PORT"; open_port udp "$SOCKS_PORT"; }
-    install_shortcut
-    if start_and_check "$C_SVC" "$C_LOG"; then
-        green "客户端已启动，输入 tsubasa 打开菜单"
-        c_check_tunnel
-        c_show
-    fi
-}
-
-c_uninstall(){
-    read -rp "确定卸载客户端？[y/N]: " y
-    [[ $y != [yY] ]] && return
-    systemctl disable --now "$C_SVC" >/dev/null 2>&1
-    rm -f "$C_SERVICE_FILE" "$C_BIN" "$C_CONF" "$C_TOML" "$C_RUN" "$C_LOG"* "$CONF_DIR/yamabiko.version" "$CLIENT_OUT/socks5.txt" "$CLIENT_OUT/mihomo-socks5.yaml"; rmdir "$CLIENT_OUT" 2>/dev/null
-    systemctl daemon-reload
-    green "客户端已卸载"
-}
-
-c_change(){
-    [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
-    c_load
-    echo -e " ${GREEN}1.${PLAIN} 更换服务端  ${GREEN}2.${PLAIN} 模式  ${GREEN}3.${PLAIN} 编号  ${GREEN}4.${PLAIN} 直连国家  ${GREEN}5.${PLAIN} IPv6"
-    read -rp "请输入选项 [1-5]: " a
-    case $a in
-        1) c_ask_server ;;
-        2) systemctl stop "$C_SVC"; c_ask_mode; [[ $MODE == proxy ]] && { open_port tcp "$SOCKS_PORT"; open_port udp "$SOCKS_PORT"; } ;;
-        3) c_ask_addr ;;
-        4) c_ask_domestic ;;
-        5) c_ask_ipv6 ;;
-        *) return ;;
-    esac
-    c_save; c_write
-    start_and_check "$C_SVC" "$C_LOG" && green "配置已更新并重启" && c_show
-}
-
-c_newkey(){
-    [[ ! -f $C_CONF ]] && red "客户端尚未安装" && return
-    c_load
-    [[ $MODE != proxy ]] && red "旁路由不需要密钥" && return
-    local n
-    read -rp "设备名（如 phone）: " n
-    [[ ! $n =~ ^[A-Za-z0-9_-]{1,64}$ ]] && red "设备名无效" && return
-    TSUBASA_PASSWORD="$PASSWORD" "$C_BIN" -config "$C_TOML" -new-key "$n"
-    echo ""
-    yellow "撤销：删除 $C_TOML 中对应行"
-    c_show
-}
-
 # ================= 通用 =================
-which_role(){ # 只装了一个就直接用它，两个都装了才问
-    local hs=0 hc=0
-    [[ -f $S_SERVICE_FILE ]] && hs=1
-    [[ -f $C_SERVICE_FILE ]] && hc=1
-    if (( hs && !hc )); then ROLE=s; elif (( hc && !hs )); then ROLE=c
-    elif (( hs && hc )); then
-        read -rp "1. 服务端  2. 客户端 [1-2]: " r; [[ $r == 2 ]] && ROLE=c || ROLE=s
-    else red "尚未安装服务端或客户端"; return 1; fi
-}
-
 switch_svc(){
-    which_role || return
-    local svc; [[ $ROLE == s ]] && svc=$S_SVC || svc=$C_SVC
+    [[ ! -f $S_SERVICE_FILE ]] && red "服务端尚未安装" && return
     echo -e " ${GREEN}1.${PLAIN} 启动  ${GREEN}2.${PLAIN} 停止  ${GREEN}3.${PLAIN} 重启  ${GREEN}4.${PLAIN} 查看状态"
     read -rp "请输入选项 [1-4]: " s
     case $s in
-        1) systemctl enable --now "$svc" && green "已启动" ;;
-        2) systemctl stop "$svc" && green "已停止" ;;
-        3) systemctl restart "$svc" && green "已重启" ;;
-        4) systemctl status "$svc" --no-pager ;;
+        1) systemctl enable --now "$S_SVC" && green "已启动" ;;
+        2) systemctl stop "$S_SVC" && green "已停止" ;;
+        3) systemctl restart "$S_SVC" && green "已重启" ;;
+        4) systemctl status "$S_SVC" --no-pager ;;
     esac
 }
 
-change_conf(){ which_role || return; [[ $ROLE == s ]] && s_change || c_change; }
-show_conf(){ which_role || return; [[ $ROLE == s ]] && s_show || c_show; }
-
 view_log(){
-    which_role || return
-    local f; [[ $ROLE == s ]] && f=$S_LOG || f=$C_LOG
+    [[ ! -f $S_SERVICE_FILE ]] && red "服务端尚未安装" && return
     echo -e " ${GREEN}1.${PLAIN} 最近 50 行  ${GREEN}2.${PLAIN} 实时  ${GREEN}3.${PLAIN} 清空"
     read -rp "请输入选项 [1-3]: " g
     case $g in
-        1) tail -n 50 "$f" 2>/dev/null ;;
-        2) tail -f "$f" ;;
-        3) : > "$f"; rm -f "$f".*; green "日志已清空" ;;
+        1) tail -n 50 "$S_LOG" 2>/dev/null ;;
+        2) tail -f "$S_LOG" ;;
+        3) : > "$S_LOG"; rm -f "$S_LOG".*; green "日志已清空" ;;
     esac
     echo -e "\n日志占用：$(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')"
 }
 
 update_core(){
-    which_role || return
-    local repo name svc bin
-    if [[ $ROLE == s ]]; then repo=$S_REPO; name=tsubasa; svc=$S_SVC; bin=tsubasa-tun
-    else repo=$C_REPO; name=yamabiko; svc=$C_SVC; bin=yamabiko; fi
+    [[ ! -f $S_SERVICE_FILE ]] && red "服务端尚未安装" && return
     local v cur
-    v=$(latest_version "$repo"); cur=$(cat "$CONF_DIR/$name.version" 2>/dev/null)
+    v=$(latest_version "$S_REPO"); cur=$(cat "$CONF_DIR/tsubasa.version" 2>/dev/null)
     [[ -z $v ]] && red "获取最新版本失败" && return
     [[ $v == "$cur" ]] && green "已是最新版本 $cur" && return
     green "当前 ${cur:-未知}，更新到 $v"
-    systemctl stop "$svc"
-    download_core "$repo" "$name" "$v" "$bin" && systemctl start "$svc" && green "已更新并重启"
+    systemctl stop "$S_SVC"
+    download_core "$S_REPO" tsubasa "$v" tsubasa-tun && systemctl start "$S_SVC" && green "已更新并重启"
 }
 
-cleanup_common(){
-    [[ -f $S_SERVICE_FILE || -f $C_SERVICE_FILE ]] && return
+uninstall(){
+    [[ ! -f $S_SERVICE_FILE ]] && red "服务端尚未安装" && return
+    s_uninstall || return
     rm -f "$LOGROTATE_FILE" "$CRON_FILE" "$SHORTCUT"
     rm -rf "$LOG_DIR"
     rmdir "$CONF_DIR" 2>/dev/null
 }
 
-uninstall(){
-    echo -e " ${GREEN}1.${PLAIN} 卸载服务端  ${GREEN}2.${PLAIN} 卸载客户端"
-    read -rp "请输入选项 [1-2]: " u
-    case $u in 1) s_uninstall ;; 2) c_uninstall ;; *) return ;; esac
-    cleanup_common
-}
-
 status_line(){
-    local name svc file ver
-    for name in 服务端 客户端; do
-        if [[ $name == 服务端 ]]; then svc=$S_SVC; file=$S_SERVICE_FILE; ver=$(cat "$CONF_DIR/tsubasa.version" 2>/dev/null)
-        else svc=$C_SVC; file=$C_SERVICE_FILE; ver=$(cat "$CONF_DIR/yamabiko.version" 2>/dev/null); fi
-        if [[ ! -f $file ]]; then echo -e "$name：${RED}未安装${PLAIN}"
-        elif systemctl is-active --quiet "$svc"; then echo -e "$name：${GREEN}运行中${PLAIN}  版本：$ver"
-        else echo -e "$name：${YELLOW}已安装，未运行${PLAIN}"; fi
-    done
+    local ver
+    ver=$(cat "$CONF_DIR/tsubasa.version" 2>/dev/null)
+    if [[ ! -f $S_SERVICE_FILE ]]; then echo -e "服务端：${RED}未安装${PLAIN}"
+    elif systemctl is-active --quiet "$S_SVC"; then echo -e "服务端：${GREEN}运行中${PLAIN}  版本：$ver"
+    else echo -e "服务端：${YELLOW}已安装，未运行${PLAIN}"; fi
 }
 
 menu(){
     clear
     echo "#############################################################"
-    echo -e "#           ${RED}tsubasa 一键安装管理脚本（服务端+客户端）${PLAIN}       #"
-    echo -e "#  ${GREEN}服务端${PLAIN}：github.com/AFK-in-RL/tsubasa                   #"
-    echo -e "#  ${GREEN}客户端${PLAIN}：github.com/AFK-in-RL/yamabiko                  #"
+    echo -e "#              ${RED}tsubasa 服务端一键安装管理脚本${PLAIN}               #"
+    echo -e "#  ${GREEN}内核${PLAIN}：github.com/AFK-in-RL/tsubasa                     #"
     echo "#############################################################"
     status_line
     echo ""
     echo -e " ${GREEN}1.${PLAIN} 安装服务端"
-    echo -e " ${GREEN}2.${PLAIN} 安装客户端"
-    echo -e " ${GREEN}3.${PLAIN} ${RED}卸载${PLAIN}"
+    echo -e " ${GREEN}2.${PLAIN} ${RED}卸载服务端${PLAIN}"
     echo " -------------"
-    echo -e " ${GREEN}4.${PLAIN} 启动 / 停止 / 重启"
-    echo -e " ${GREEN}5.${PLAIN} 修改配置"
-    echo -e " ${GREEN}6.${PLAIN} 显示配置和分享链接"
-    echo -e " ${GREEN}7.${PLAIN} 查看 / 清空日志"
-    echo -e " ${GREEN}8.${PLAIN} 客户端：添加设备密钥"
+    echo -e " ${GREEN}3.${PLAIN} 启动 / 停止 / 重启"
+    echo -e " ${GREEN}4.${PLAIN} 修改配置"
+    echo -e " ${GREEN}5.${PLAIN} 显示配置和分享链接"
+    echo -e " ${GREEN}6.${PLAIN} 查看 / 清空日志"
     echo " -------------"
-    echo -e " ${GREEN}9.${PLAIN} 更新内核"
+    echo -e " ${GREEN}7.${PLAIN} 更新内核"
     echo -e " ${GREEN}0.${PLAIN} 退出"
     echo ""
-    read -rp "请输入选项 [0-9]: " m
+    read -rp "请输入选项 [0-7]: " m
     case $m in
         1) s_install ;;
-        2) c_install ;;
-        3) uninstall ;;
-        4) switch_svc ;;
-        5) change_conf ;;
-        6) show_conf ;;
-        7) view_log ;;
-        8) c_newkey ;;
-        9) update_core ;;
+        2) uninstall ;;
+        3) switch_svc ;;
+        4) s_change ;;
+        5) s_show ;;
+        6) view_log ;;
+        7) update_core ;;
         *) exit 0 ;;
     esac
 }
 
 case "$1" in
-    server) s_install ;;
-    client) c_install ;;
+    install|server) s_install ;;
     uninstall) uninstall ;;
     update) update_core ;;
-    show) show_conf ;;
+    show) s_show ;;
     log) view_log ;;
     *) menu ;;
 esac
