@@ -128,17 +128,42 @@ urlencode(){
 
 bracket_host(){ [[ $1 == *:* ]] && echo "[$1]" || echo "$1"; }
 
-get_ip(){
+get_ip4(){
     local svc
     for svc in https://api.ipify.org https://ipv4.icanhazip.com https://v4.ident.me; do
-        ip=$(curl -4 -fsS --max-time 5 "$svc" 2>/dev/null | tr -d '[:space:]')
-        [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && return
+        ip4=$(curl -4 -fsS --max-time 5 "$svc" 2>/dev/null | tr -d '[:space:]')
+        [[ $ip4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && return
     done
-    for svc in https://api6.ipify.org https://ipv6.icanhazip.com; do
-        ip=$(curl -6 -fsS --max-time 5 "$svc" 2>/dev/null | tr -d '[:space:]')
-        [[ $ip == *:* ]] && return
+    ip4=""
+}
+
+get_ip6(){
+    local svc
+    # 本机没有全局 IPv6 地址就不必去查
+    ip -6 addr show scope global 2>/dev/null | grep -q inet6 || { ip6=""; return; }
+    for svc in https://api6.ipify.org https://ipv6.icanhazip.com https://v6.ident.me; do
+        ip6=$(curl -6 -fsS --max-time 5 "$svc" 2>/dev/null | tr -d '[:space:]')
+        [[ $ip6 == *:* ]] && return
     done
-    ip=""
+    ip6=""
+}
+
+# ip：主分享地址（优先 IPv4，没有则用 IPv6）
+get_ip(){
+    get_ip4
+    if [[ -n $ip4 ]]; then
+        ip=$ip4
+    else
+        get_ip6
+        ip=$ip6
+    fi
+}
+
+# 检测 IPv6 分享地址（与主地址相同则不重复输出）；"-" 表示手动关闭
+detect_share6(){
+    [[ $SHARE_HOST6 == "-" ]] && return
+    get_ip6
+    if [[ -n $ip6 && $ip6 != "$SHARE_HOST" ]]; then SHARE_HOST6=$ip6; else SHARE_HOST6=""; fi
 }
 
 # Tidal 同一端口同时用 TCP（备用通道）和 UDP（QUIC）
@@ -166,6 +191,8 @@ save_conf(){
         printf 'FALLBACK=%q\n' "$FALLBACK"
         printf 'NODE_NAME=%q\n' "$NODE_NAME"
         printf 'SHARE_HOST=%q\n' "$SHARE_HOST"
+        printf 'SHARE_HOST6=%q\n' "$SHARE_HOST6"
+        printf 'SHARE6_CHECKED=%q\n' "$SHARE6_CHECKED"
     } > "$CONF_FILE"
     chmod 600 "$CONF_FILE"
 }
@@ -346,17 +373,24 @@ need_pin(){ [[ $CERT_MODE == self || $INSECURE == 1 ]]; }
 gen_client(){
     load_conf
     [[ -z $SHARE_HOST ]] && { get_ip; SHARE_HOST=$ip; save_conf; }
-    local host query="" pin=""
+    # 旧版本安装的没有 IPv6 地址记录：检测一次
+    [[ -z $SHARE6_CHECKED ]] && { detect_share6; SHARE6_CHECKED=1; save_conf; }
+    local host query="" pin="" pw
+    pw=$(urlencode "$PASSWORD")
     host=$(bracket_host "$SHARE_HOST")
+    mkdir -p "$CLIENT_DIR"
+    rm -f "$CLIENT_DIR/url6.txt"
     if need_pin; then
         pin=$(cert_pin "$CERT_PATH")
         query="?sni=$(urlencode "$SNI")&pin=$pin"
+        if [[ -n $SHARE_HOST6 && $SHARE_HOST6 != "-" ]]; then
+            echo "tidal://$pw@$(bracket_host "$SHARE_HOST6"):$PORT$query#$(urlencode "$NODE_NAME-IPv6")" > "$CLIENT_DIR/url6.txt"
+        fi
     else
-        # 证书可信时链接直接用域名连接
+        # 证书可信时链接直接用域名连接（域名有 AAAA 记录时 IPv6 也能连）
         host="$SNI"
     fi
-    mkdir -p "$CLIENT_DIR"
-    echo "tidal://$(urlencode "$PASSWORD")@$host:$PORT$query#$(urlencode "$NODE_NAME")" > "$CLIENT_DIR/url.txt"
+    echo "tidal://$pw@$host:$PORT$query#$(urlencode "$NODE_NAME")" > "$CLIENT_DIR/url.txt"
     echo "tidal-client -server '$(cat "$CLIENT_DIR/url.txt")' -socks 127.0.0.1:1080" > "$CLIENT_DIR/client.txt"
 }
 
@@ -379,6 +413,11 @@ showconf(){
     echo ""
     yellow "分享链接（$CLIENT_DIR/url.txt）："
     red "$(cat "$CLIENT_DIR/url.txt")"
+    if [[ -f $CLIENT_DIR/url6.txt ]]; then
+        echo ""
+        yellow "IPv6 分享链接（$CLIENT_DIR/url6.txt）："
+        red "$(cat "$CLIENT_DIR/url6.txt")"
+    fi
     echo ""
     yellow "命令行客户端（$CLIENT_DIR/client.txt）："
     cat "$CLIENT_DIR/client.txt"
@@ -404,6 +443,7 @@ install_tidal(){
     inst_name
     inst_fallback
     get_ip; SHARE_HOST=$ip
+    detect_share6; SHARE6_CHECKED=1
     save_conf
 
     write_runner
@@ -487,7 +527,7 @@ change_conf(){
     echo -e " ${GREEN}3.${PLAIN} 修改 SNI / 证书"
     echo -e " ${GREEN}4.${PLAIN} 修改节点名称"
     echo -e " ${GREEN}5.${PLAIN} 修改回落网站（当前：${FALLBACK:-未启用}）"
-    echo -e " ${GREEN}6.${PLAIN} 修改分享链接使用的 IP（当前：$SHARE_HOST）"
+    echo -e " ${GREEN}6.${PLAIN} 修改分享链接使用的 IP（当前：$SHARE_HOST${SHARE_HOST6:+ / IPv6 $SHARE_HOST6}）"
     read -rp "请输入选项 [1-6]: " a
     case $a in
         1) inst_port; open_firewall ;;
@@ -495,7 +535,10 @@ change_conf(){
         3) inst_cert; [[ $CERT_MODE == acme ]] && { inst_port; open_firewall; } ;;
         4) inst_name ;;
         5) inst_fallback ;;
-        6) read -rp "请输入 IP 或域名: " SHARE_HOST ;;
+        6) read -rp "请输入主链接的 IP 或域名（回车不改）: " a; [[ -n $a ]] && SHARE_HOST=$a
+           read -rp "请输入 IPv6 链接的地址（回车自动检测，- 不输出 IPv6 链接）: " a
+           if [[ -z $a ]]; then SHARE_HOST6=""; detect_share6; else SHARE_HOST6=$a; fi
+           SHARE6_CHECKED=1 ;;
         *) return ;;
     esac
     save_conf
